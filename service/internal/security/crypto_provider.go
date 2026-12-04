@@ -11,4 +11,7 @@ const (
 	// Used for encryption with RSA of the KAO
 	AlgorithmRSA2048 = "rsa:2048"
 	AlgorithmRSA4096 = "rsa:4096"
+
+	// ML-KEM-1024 (FIPS 203) key encapsulation, for `mlkem-wrapped` KAOs
+	AlgorithmMLKEM1024 = "mlkem:1024"
 )

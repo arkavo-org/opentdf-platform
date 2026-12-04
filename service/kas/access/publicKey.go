@@ -22,6 +22,11 @@ const (
 )
 
 func (p *Provider) lookupKid(ctx context.Context, algorithm string) (string, error) {
+	if algorithm == security.AlgorithmMLKEM1024 && !p.Preview.MLKEMTDFEnabled {
+		p.Logger.WarnContext(ctx, "mlkem public key requested but mlkem_tdf_enabled is off")
+		return "", connect.NewError(connect.CodeNotFound, errors.Join(ErrConfig, errors.New("no default key for algorithm")))
+	}
+
 	if p.KeyDelegator != nil {
 		k, err := p.KeyDelegator.FindKeyByAlgorithm(ctx, algorithm, false)
 		if err == nil {
@@ -48,6 +53,11 @@ func (p *Provider) LegacyPublicKey(ctx context.Context, req *connect.Request[kas
 	algorithm := req.Msg.GetAlgorithm()
 	if algorithm == "" {
 		algorithm = security.AlgorithmRSA2048
+	}
+	// The legacy endpoint returns no kid, and an mlkem-wrapped KAO without a
+	// kid can't be rewrapped, so it doesn't serve ML-KEM keys.
+	if algorithm == security.AlgorithmMLKEM1024 {
+		return nil, connect.NewError(connect.CodeNotFound, errors.Join(ErrConfig, errors.New("mlkem:1024 is served only by PublicKey")))
 	}
 	var pem string
 	var err error
@@ -131,7 +141,9 @@ func (p *Provider) PublicKey(ctx context.Context, req *connect.Request[kaspb.Pub
 			)
 			return nil, connect.NewError(connect.CodeInternal, ErrInternal)
 		}
-		if req.Msg.GetV() == "1" {
+		// An ML-KEM key always comes with its kid: rewrap refuses an
+		// mlkem-wrapped KAO without one.
+		if req.Msg.GetV() == "1" && algorithm != security.AlgorithmMLKEM1024 {
 			p.Logger.WarnContext(ctx,
 				"hiding kid in public key response for legacy client",
 				slog.String("kid", kid),
@@ -153,6 +165,12 @@ func (p *Provider) PublicKey(ctx context.Context, req *connect.Request[kaspb.Pub
 		// For EC keys, export the public key
 		ecPublicKeyPem, err := keyDetails.ExportPublicKey(ctx, trust.KeyTypePKCS8)
 		return r(ecPublicKeyPem, kid, err)
+	case security.AlgorithmMLKEM1024:
+		switch fmt {
+		case "pkcs8", "":
+			mlkemPublicKeyPem, err := keyDetails.ExportPublicKey(ctx, trust.KeyTypePKCS8)
+			return r(mlkemPublicKeyPem, kid, err)
+		}
 	case security.AlgorithmRSA2048:
 		fallthrough
 	case "":

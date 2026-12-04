@@ -59,3 +59,39 @@ func TestRegisterKASWellKnown_NoRegistrarIsNoOp(t *testing.T) {
 	}
 	require.NoError(t, registerKASWellKnown(srp, access.KASConfig{RegisteredKASURI: "https://x"}))
 }
+
+func TestRegisterKASWellKnown_MLKEM(t *testing.T) {
+	cases := []struct {
+		name          string
+		enabled       bool
+		keyManagement bool
+		want          []any
+	}{
+		{"flag off", false, false, []any{"rsa:2048"}},
+		{"flag on", true, false, []any{"rsa:2048", "mlkem:1024"}},
+		{"flag on with key management", true, true, []any{"rsa:2048"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured map[string]any
+			srp := serviceregistry.RegistrationParams{
+				Logger: logger.CreateTestLogger(),
+				WellKnownConfig: func(_ string, cfg any) error {
+					captured, _ = cfg.(map[string]any)
+					return nil
+				},
+			}
+			kasCfg := access.KASConfig{
+				RegisteredKASURI: "https://platform.example.test/",
+				Keyring: []access.CurrentKeyFor{
+					{KID: "r1", Algorithm: "rsa:2048"},
+					{KID: "m1", Algorithm: "mlkem:1024"},
+				},
+			}
+			kasCfg.Preview.MLKEMTDFEnabled = tc.enabled
+			kasCfg.Preview.KeyManagement = tc.keyManagement
+			require.NoError(t, registerKASWellKnown(srp, kasCfg))
+			require.ElementsMatch(t, tc.want, captured["algorithms"])
+		})
+	}
+}

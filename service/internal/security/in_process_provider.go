@@ -60,7 +60,7 @@ func (k *KeyDetailsAdapter) ExportPrivateKey(_ context.Context) (*trust.PrivateK
 	return nil, errors.New("private key export not supported")
 }
 
-func (k *KeyDetailsAdapter) ExportPublicKey(_ context.Context, format trust.KeyType) (string, error) {
+func (k *KeyDetailsAdapter) ExportPublicKey(ctx context.Context, format trust.KeyType) (string, error) {
 	kid := string(k.id)
 	switch format {
 	case trust.KeyTypeJWK:
@@ -80,6 +80,9 @@ func (k *KeyDetailsAdapter) ExportPublicKey(_ context.Context, format trust.KeyT
 
 		return jwkKey, nil
 	case trust.KeyTypePKCS8:
+		if k.algorithm == AlgorithmMLKEM1024 {
+			return k.cryptoProvider.MLKEMPublicKey(ctx, kid)
+		}
 		// Try to get the key as an RSA key first
 		if rsaKey, err := k.cryptoProvider.RSAPublicKey(kid); err == nil {
 			return rsaKey, nil
@@ -171,9 +174,21 @@ func (a *InProcessProvider) FindKeyByAlgorithm(_ context.Context, algorithm stri
 // FindKeyByID finds a key by ID
 func (a *InProcessProvider) FindKeyByID(_ context.Context, id trust.KeyIdentifier) (trust.KeyDetails, error) {
 	// Try to determine the algorithm by checking if the key works with known algorithms
-	for _, alg := range []string{AlgorithmECP256R1, AlgorithmRSA2048} {
+	for _, alg := range []string{AlgorithmECP256R1, AlgorithmRSA2048, AlgorithmMLKEM1024} {
 		// This is a hack since the original provider doesn't have a way to check if a key exists
 		switch alg {
+		case AlgorithmMLKEM1024:
+			// Checked without calling KMS, so an ML-KEM key that KMS can't
+			// serve right now is still found, and its rewraps fail as
+			// unavailable rather than as an unknown key.
+			if a.cryptoProvider.HasMLKEMKey(string(id)) {
+				return &KeyDetailsAdapter{
+					id:             id,
+					algorithm:      ocrypto.KeyType(alg),
+					legacy:         a.legacyKeys[string(id)],
+					cryptoProvider: a.cryptoProvider,
+				}, nil
+			}
 		case AlgorithmECP256R1:
 			if _, err := a.cryptoProvider.ECPublicKey(string(id)); err == nil {
 				return &KeyDetailsAdapter{
@@ -207,7 +222,7 @@ func (a *InProcessProvider) ListKeysWith(ctx context.Context, opts trust.ListKey
 	var keys []trust.KeyDetails
 
 	// Try to find keys for known algorithms
-	for _, alg := range []string{AlgorithmRSA2048, AlgorithmECP256R1} {
+	for _, alg := range []string{AlgorithmRSA2048, AlgorithmECP256R1, AlgorithmMLKEM1024} {
 		if kids, err := a.cryptoProvider.ListKIDsByAlgorithm(alg); err == nil && len(kids) > 0 {
 			for _, kid := range kids {
 				if opts.LegacyOnly && !a.legacyKeys[kid] {
@@ -221,6 +236,10 @@ func (a *InProcessProvider) ListKeysWith(ctx context.Context, opts trust.ListKey
 				})
 			}
 		} else if err != nil {
+			// ML-KEM keys are optional; their absence is not worth a warning.
+			if alg == AlgorithmMLKEM1024 && errors.Is(err, ErrCertNotFound) {
+				continue
+			}
 			if a.logger != nil {
 				a.logger.WarnContext(ctx,
 					"failed to list keys by algorithm",
@@ -260,6 +279,12 @@ func (a *InProcessProvider) Decrypt(ctx context.Context, keyDetails trust.KeyDet
 			return nil, errors.New("ephemeral public key is required for EC decryption")
 		}
 		protectedKey, err = a.cryptoProvider.ECDecrypt(ctx, kid, ephemeralPublicKey, ciphertext)
+
+	case AlgorithmMLKEM1024:
+		if len(ephemeralPublicKey) > 0 {
+			return nil, errors.New("ephemeral public key should not be provided for ML-KEM decryption")
+		}
+		protectedKey, err = a.cryptoProvider.Decrypt(ctx, keyDetails.ID(), ciphertext, nil)
 
 	default:
 		return nil, errors.New("unsupported key algorithm")
@@ -346,6 +371,11 @@ func (a *InProcessProvider) determineKeyType(_ context.Context, kid string) (str
 	// Then try EC
 	if _, err := a.cryptoProvider.ECPublicKey(kid); err == nil {
 		return AlgorithmECP256R1, nil
+	}
+
+	// Then try ML-KEM
+	if a.cryptoProvider.HasMLKEMKey(kid) {
+		return AlgorithmMLKEM1024, nil
 	}
 
 	return "", errors.New("could not determine key type")
