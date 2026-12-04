@@ -32,9 +32,8 @@ import (
 
 var testOIDMLKEM1024 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 3}
 
-// newMLKEMProvider builds a KAS provider over the in-process key service with
-// one local ML-KEM-1024 key, "mlkem1".
-func newMLKEMProvider(t *testing.T, enabled bool) (*Provider, *mlkem.DecapsulationKey1024) {
+// writeMLKEMKeyFile writes a new ML-KEM-1024 key as a PKCS#8 seed PEM file.
+func writeMLKEMKeyFile(t *testing.T) (string, *mlkem.DecapsulationKey1024) {
 	t.Helper()
 	dk, err := mlkem.GenerateKey1024()
 	require.NoError(t, err)
@@ -52,6 +51,27 @@ func newMLKEMProvider(t *testing.T, enabled bool) (*Provider, *mlkem.Decapsulati
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "mlkem.pem")
 	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600))
+	return path, dk
+}
+
+// unavailableKeyManager stands in for an ML-KEM key whose KMS is down.
+type unavailableKeyManager struct {
+	trust.KeyManager
+}
+
+func (unavailableKeyManager) Decrypt(context.Context, trust.KeyDetails, []byte, []byte) (ocrypto.ProtectedKey, error) {
+	return nil, fmt.Errorf("%w: kms decapsulate failed: ThrottlingException", security.ErrMLKEMUnavailable)
+}
+
+// newMLKEMProvider builds a KAS provider over the in-process key service with
+// one local ML-KEM-1024 key, "mlkem1".
+func newMLKEMProvider(t *testing.T, enabled bool) (*Provider, *mlkem.DecapsulationKey1024) {
+	return newMLKEMProviderWith(t, enabled, nil)
+}
+
+func newMLKEMProviderWith(t *testing.T, enabled bool, wrap func(trust.KeyManager) trust.KeyManager) (*Provider, *mlkem.DecapsulationKey1024) {
+	t.Helper()
+	path, dk := writeMLKEMKeyFile(t)
 
 	sc, err := security.NewStandardCrypto(security.StandardConfig{Keys: []security.KeyPairInfo{{
 		Algorithm: security.AlgorithmMLKEM1024,
@@ -61,9 +81,13 @@ func newMLKEMProvider(t *testing.T, enabled bool) (*Provider, *mlkem.Decapsulati
 	require.NoError(t, err)
 
 	inProcess := security.NewSecurityProviderAdapter(sc, []string{"mlkem1"}, nil)
+	var manager trust.KeyManager = inProcess
+	if wrap != nil {
+		manager = wrap(inProcess)
+	}
 	delegator := trust.NewDelegatingKeyService(inProcess, logger.CreateTestLogger(), nil)
 	delegator.RegisterKeyManagerCtx(inProcess.Name(), func(_ context.Context, _ *trust.KeyManagerFactoryOptions) (trust.KeyManager, error) {
-		return inProcess, nil
+		return manager, nil
 	})
 	delegator.SetDefaultMode(inProcess.Name(), "", nil)
 
@@ -155,6 +179,24 @@ func TestVerifyRewrapRequestsMLKEM(t *testing.T) {
 		require.ErrorContains(t, results["kao"].Error, "key type mismatch")
 	})
 
+	t.Run("KMS unavailable is retryable, not tamper", func(t *testing.T) {
+		p, dk := newMLKEMProviderWith(t, true, func(m trust.KeyManager) trust.KeyManager { return unavailableKeyManager{m} })
+		_, results, err := p.verifyRewrapRequests(t.Context(), mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1"))
+		require.Error(t, err)
+		kaoErr := results["kao"].Error
+		require.Error(t, kaoErr)
+		assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(kaoErr))
+		assert.NotContains(t, kaoErr.Error(), "bad request")
+	})
+
+	t.Run("key management on", func(t *testing.T) {
+		p, dk := newMLKEMProvider(t, true)
+		p.Preview.KeyManagement = true
+		_, results, err := p.verifyRewrapRequests(t.Context(), mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1"))
+		require.Error(t, err)
+		require.ErrorContains(t, results["kao"].Error, "not supported with key management")
+	})
+
 	// A "wrapped" or "ec-wrapped" KAO that names the ML-KEM key must not reach
 	// it, with the preview flag off or on.
 	for _, enabled := range []bool{false, true} {
@@ -195,12 +237,25 @@ func TestPublicKeyMLKEM(t *testing.T) {
 		block, _ := pem.Decode([]byte(res.Msg.GetPublicKey()))
 		require.NotNil(t, block)
 		assert.Equal(t, "PUBLIC KEY", block.Type)
+	})
 
-		legacy, err := p.LegacyPublicKey(t.Context(), &connect.Request[kaspb.LegacyPublicKeyRequest]{
+	t.Run("legacy endpoint refuses ML-KEM", func(t *testing.T) {
+		// It returns no kid, and a kid-less mlkem-wrapped KAO can't be rewrapped.
+		p, _ := newMLKEMProvider(t, true)
+		_, err := p.LegacyPublicKey(t.Context(), &connect.Request[kaspb.LegacyPublicKeyRequest]{
 			Msg: &kaspb.LegacyPublicKeyRequest{Algorithm: security.AlgorithmMLKEM1024},
 		})
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeNotFound, connect.CodeOf(err))
+	})
+
+	t.Run("v=1 still returns the ML-KEM kid", func(t *testing.T) {
+		p, _ := newMLKEMProvider(t, true)
+		res, err := p.PublicKey(t.Context(), &connect.Request[kaspb.PublicKeyRequest]{
+			Msg: &kaspb.PublicKeyRequest{Algorithm: security.AlgorithmMLKEM1024, V: "1"},
+		})
 		require.NoError(t, err)
-		assert.Equal(t, res.Msg.GetPublicKey(), legacy.Msg.GetValue())
+		assert.Equal(t, "mlkem1", res.Msg.GetKid())
 	})
 
 	t.Run("disabled", func(t *testing.T) {
@@ -208,5 +263,49 @@ func TestPublicKeyMLKEM(t *testing.T) {
 		_, err := p.PublicKey(t.Context(), req)
 		require.Error(t, err)
 		assert.Equal(t, connect.CodeNotFound, connect.CodeOf(err))
+	})
+}
+
+func TestTDF3RewrapCapsMLKEMKAOs(t *testing.T) {
+	p, dk := newMLKEMProvider(t, true)
+	req := mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1")
+	kao := req.GetKeyAccessObjects()[0]
+	req.KeyAccessObjects = nil
+	for i := range maxMLKEMKAOsPerRequest + 1 {
+		req.KeyAccessObjects = append(req.KeyAccessObjects, &kaspb.UnsignedRewrapRequest_WithKeyAccessObject{
+			KeyAccessObjectId: fmt.Sprintf("kao%d", i),
+			KeyAccessObject:   kao.GetKeyAccessObject(),
+		})
+	}
+	_, _, err := p.tdf3Rewrap(t.Context(), []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{req}, "", nil, &AdditionalRewrapContext{})
+	require.ErrorContains(t, err, "too many mlkem-wrapped")
+
+	req.KeyAccessObjects = req.GetKeyAccessObjects()[:maxMLKEMKAOsPerRequest]
+	assert.Equal(t, maxMLKEMKAOsPerRequest, countMLKEMKAOs([]*kaspb.UnsignedRewrapRequest_WithPolicyRequest{req}))
+}
+
+func TestUpgradeMapToKeyringMLKEM(t *testing.T) {
+	load := func(t *testing.T, kids ...string) *security.StandardCrypto {
+		t.Helper()
+		var keys []security.KeyPairInfo
+		for _, kid := range kids {
+			path, _ := writeMLKEMKeyFile(t)
+			keys = append(keys, security.KeyPairInfo{Algorithm: security.AlgorithmMLKEM1024, KID: kid, Private: path})
+		}
+		sc, err := security.NewStandardCrypto(security.StandardConfig{Keys: keys})
+		require.NoError(t, err)
+		return sc
+	}
+
+	t.Run("one key is current", func(t *testing.T) {
+		var cfg KASConfig
+		cfg.UpgradeMapToKeyring(load(t, "m1"))
+		assert.Equal(t, []CurrentKeyFor{{Algorithm: security.AlgorithmMLKEM1024, KID: "m1"}}, cfg.Keyring)
+	})
+
+	t.Run("several keys need the keyring", func(t *testing.T) {
+		var cfg KASConfig
+		cfg.UpgradeMapToKeyring(load(t, "m1", "m2"))
+		assert.Empty(t, cfg.Keyring)
 	})
 }

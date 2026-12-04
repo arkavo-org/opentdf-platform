@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -67,9 +68,13 @@ type fakeKMS struct {
 	keySpec   kmstypes.KeySpec
 	keyUsage  kmstypes.KeyUsageType
 	publicDER []byte
+	keyARN    string // KeyId that GetPublicKey reports; defaults to the input
+	getErr    error
 	decapErr  error
 
+	getCalls        int
 	lastDecapsulate *kms.DecapsulateInput
+	lastDeadline    time.Duration // time left on the Decapsulate context
 }
 
 func newFakeKMS(t *testing.T) *fakeKMS {
@@ -86,16 +91,28 @@ func newFakeKMS(t *testing.T) *fakeKMS {
 }
 
 func (f *fakeKMS) GetPublicKey(_ context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+	f.getCalls++
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	keyID := in.KeyId
+	if f.keyARN != "" {
+		keyID = aws.String(f.keyARN)
+	}
 	return &kms.GetPublicKeyOutput{
-		KeyId:     in.KeyId,
+		KeyId:     keyID,
 		KeySpec:   f.keySpec,
 		KeyUsage:  f.keyUsage,
 		PublicKey: f.publicDER,
 	}, nil
 }
 
-func (f *fakeKMS) Decapsulate(_ context.Context, in *kms.DecapsulateInput, _ ...func(*kms.Options)) (*kms.DecapsulateOutput, error) {
+func (f *fakeKMS) Decapsulate(ctx context.Context, in *kms.DecapsulateInput, _ ...func(*kms.Options)) (*kms.DecapsulateOutput, error) {
 	f.lastDecapsulate = in
+	f.lastDeadline = 0
+	if d, ok := ctx.Deadline(); ok {
+		f.lastDeadline = time.Until(d)
+	}
 	if f.decapErr != nil {
 		return nil, f.decapErr
 	}
@@ -128,7 +145,7 @@ func TestMLKEMLocalKeyDecrypt(t *testing.T) {
 	require.NoError(t, err)
 	assertDEK(t, pk, dek)
 
-	pemStr, err := sc.MLKEMPublicKey("mlkem1")
+	pemStr, err := sc.MLKEMPublicKey(t.Context(), "mlkem1")
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(pemStr))
 	require.NotNil(t, block)
@@ -158,7 +175,7 @@ func TestMLKEMKMSKeyDecrypt(t *testing.T) {
 	assert.Equal(t, kmstypes.EncapsulationAlgorithmSpecMlKem, f.lastDecapsulate.EncapsulationAlgorithm)
 	assert.Len(t, f.lastDecapsulate.SharedSecretCiphertextBlob, mlkem1024CiphertextSize)
 
-	pemStr, err := sc.MLKEMPublicKey("mlkem1")
+	pemStr, err := sc.MLKEMPublicKey(t.Context(), "mlkem1")
 	require.NoError(t, err)
 	assert.Equal(t, mlkem1024PublicKeyPEM(f.dk.EncapsulationKey().Bytes()), pemStr)
 }
@@ -177,8 +194,13 @@ func TestMLKEMKMSKeyChecks(t *testing.T) {
 			f := newFakeKMS(t)
 			tc.mutate(f)
 			withFakeKMS(t, f)
-			_, err := loadKeys([]KeyPairInfo{{Algorithm: AlgorithmMLKEM1024, KID: "mlkem1", KMSKeyID: testKMSKeyARN}})
+			// A KMS key that isn't ML-KEM-1024 doesn't stop the keys from
+			// loading; the key is unavailable and says why.
+			sc, err := loadKeys([]KeyPairInfo{{Algorithm: AlgorithmMLKEM1024, KID: "mlkem1", KMSKeyID: testKMSKeyARN}})
+			require.NoError(t, err)
+			_, err = sc.MLKEMPublicKey(t.Context(), "mlkem1")
 			require.ErrorIs(t, err, ErrMLKEMKey)
+			require.ErrorIs(t, err, ErrMLKEMUnavailable)
 		})
 	}
 }
@@ -236,7 +258,72 @@ func TestMLKEMDecryptRejectsBadInput(t *testing.T) {
 		defer func() { f.decapErr = nil }()
 		_, err := sc.Decrypt(t.Context(), "mlkem1", good, nil)
 		require.ErrorContains(t, err, "AccessDeniedException")
+		require.ErrorIs(t, err, ErrMLKEMUnavailable)
 	})
+	t.Run("malformed input is not unavailable", func(t *testing.T) {
+		_, err := sc.Decrypt(t.Context(), "mlkem1", []byte("not der"), nil)
+		require.NotErrorIs(t, err, ErrMLKEMUnavailable)
+	})
+	t.Run("decapsulate has a timeout", func(t *testing.T) {
+		_, err := sc.Decrypt(context.Background(), "mlkem1", good, nil)
+		require.NoError(t, err)
+		require.Positive(t, f.lastDeadline)
+		require.LessOrEqual(t, f.lastDeadline, kmsCallTimeout)
+	})
+}
+
+func TestMLKEMKMSUnavailableAtStartup(t *testing.T) {
+	f := newFakeKMS(t)
+	f.getErr = errors.New("ThrottlingException")
+	withFakeKMS(t, f)
+
+	dk, err := mlkem.GenerateKey1024()
+	require.NoError(t, err)
+	sc, err := loadKeys([]KeyPairInfo{
+		{Algorithm: AlgorithmMLKEM1024, KID: "mlkem1", KMSKeyID: testKMSKeyARN},
+		{Algorithm: AlgorithmMLKEM1024, KID: "local1", Private: writeMLKEMSeedPEM(t, dk)},
+	})
+	require.NoError(t, err, "a KMS problem must not stop the other keys loading")
+	require.True(t, sc.HasMLKEMKey("mlkem1"))
+	require.True(t, sc.HasMLKEMKey("local1"))
+	require.Equal(t, 1, f.getCalls)
+
+	mk, ok := sc.keysByID["mlkem1"].(StandardMLKEMCrypto)
+	require.True(t, ok)
+	key, ok := mk.source.(*kmsMLKEMKey)
+	require.True(t, ok)
+	now := time.Now()
+	key.now = func() time.Time { return now }
+
+	dek := []byte("0123456789abcdef0123456789abcdef")
+	wrapped := wrapDEKForTest(t, f.dk.EncapsulationKey(), dek)
+	_, err = sc.Decrypt(t.Context(), "mlkem1", wrapped, nil)
+	require.ErrorIs(t, err, ErrMLKEMUnavailable)
+	require.Equal(t, 1, f.getCalls, "no retry inside the retry interval")
+
+	f.getErr = nil
+	now = now.Add(kmsLoadRetryInterval)
+	pk, err := sc.Decrypt(t.Context(), "mlkem1", wrapped, nil)
+	require.NoError(t, err)
+	assertDEK(t, pk, dek)
+	require.Equal(t, 2, f.getCalls)
+
+	_, err = sc.Decrypt(t.Context(), "mlkem1", wrapped, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, f.getCalls, "the public key is cached once loaded")
+}
+
+func TestMLKEMKMSAliasUsesKeyARN(t *testing.T) {
+	f := newFakeKMS(t)
+	f.keyARN = testKMSKeyARN
+	withFakeKMS(t, f)
+	sc, err := loadKeys([]KeyPairInfo{{Algorithm: AlgorithmMLKEM1024, KID: "mlkem1", KMSKeyID: "alias/kas-mlkem"}})
+	require.NoError(t, err)
+
+	dek := []byte("0123456789abcdef0123456789abcdef")
+	_, err = sc.Decrypt(t.Context(), "mlkem1", wrapDEKForTest(t, f.dk.EncapsulationKey(), dek), nil)
+	require.NoError(t, err)
+	assert.Equal(t, testKMSKeyARN, aws.ToString(f.lastDecapsulate.KeyId))
 }
 
 func TestInProcessProviderMLKEM(t *testing.T) {

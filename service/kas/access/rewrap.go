@@ -129,6 +129,12 @@ func err500(s string) error {
 	return connect.NewError(connect.CodeInternal, errors.Join(ErrInternal, status.Error(codes.Internal, s)))
 }
 
+// err503 is a retryable server-side failure, such as the KMS that holds a key
+// being throttled or unreachable. Clients must not read it as tamper.
+func err503(s string) error {
+	return connect.NewError(connect.CodeUnavailable, errors.Join(ErrInternal, status.Error(codes.Unavailable, s)))
+}
+
 func generateHMACDigest(ctx context.Context, msg, key []byte, logger logger.Logger) ([]byte, error) {
 	mac := hmac.New(sha256.New, key)
 	_, err := mac.Write(msg)
@@ -797,6 +803,12 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 				failedKAORewrap(results, kao, err400("mlkem-wrapped not enabled"))
 				continue
 			}
+			// The key management index holds no ML-KEM keys.
+			if p.Preview.KeyManagement {
+				p.Logger.WarnContext(ctx, "mlkem-wrapped not supported with key management")
+				failedKAORewrap(results, kao, err400("mlkem-wrapped not supported with key management"))
+				continue
+			}
 
 			// ML-KEM KAOs always name their key; there is no legacy fallback.
 			if kao.GetKeyAccessObject().GetKid() == "" {
@@ -812,6 +824,13 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 				continue
 			}
 			dek, err = p.KeyDelegator.Decrypt(ctx, kid, kao.GetKeyAccessObject().GetWrappedKey(), nil)
+			if errors.Is(err, security.ErrMLKEMUnavailable) {
+				// KMS throttling, access, credential, network or timeout
+				// failures say nothing about the TDF, so they are retryable.
+				p.Logger.ErrorContext(ctx, "ML-KEM key service unavailable", slog.Any("error", err))
+				failedKAORewrap(results, kao, err503("key service unavailable"))
+				continue
+			}
 			if err != nil {
 				p.Logger.WarnContext(ctx, "failed to decrypt ML-KEM key", slog.Any("error", err))
 				failedKAORewrap(results, kao, err400("bad request"))
@@ -903,9 +922,30 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 	return policy, results, nil
 }
 
+// maxMLKEMKAOsPerRequest caps the mlkem-wrapped KAOs in one rewrap request.
+// A TDF has one KAO per KAS key split, so real requests stay far below it.
+const maxMLKEMKAOsPerRequest = 8
+
+func countMLKEMKAOs(requests []*kaspb.UnsignedRewrapRequest_WithPolicyRequest) int {
+	n := 0
+	for _, req := range requests {
+		for _, kao := range req.GetKeyAccessObjects() {
+			if kao.GetKeyAccessObject().GetKeyType() == "mlkem-wrapped" {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // isMLKEMKey reports whether kid names an ML-KEM-1024 key. A kid that can't
 // be found is not an ML-KEM key; its Decrypt call fails later on its own.
 func (p *Provider) isMLKEMKey(ctx context.Context, kid trust.KeyIdentifier) bool {
+	// The key management index holds no ML-KEM keys (its algorithm enum has
+	// none), so a lookup there would only add a call per KAO.
+	if p.Preview.KeyManagement {
+		return false
+	}
 	kd, err := p.KeyDelegator.FindKeyByID(ctx, kid)
 	if err != nil || kd == nil {
 		return false
@@ -944,6 +984,13 @@ func (p *Provider) tdf3Rewrap(ctx context.Context, requests []*kaspb.UnsignedRew
 		var span trace.Span
 		ctx, span = p.Start(ctx, "rewrap-tdf3")
 		defer span.End()
+	}
+
+	// Each mlkem-wrapped KAO costs a billed KMS call before the policy binding
+	// and access decision are checked, so cap them per request.
+	if n := countMLKEMKAOs(requests); n > maxMLKEMKAOsPerRequest {
+		p.Logger.WarnContext(ctx, "too many mlkem-wrapped kaos in request", slog.Int("count", n))
+		return "", nil, err400("too many mlkem-wrapped key access objects")
 	}
 
 	results := make(policyKAOResults)

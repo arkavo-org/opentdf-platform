@@ -7,8 +7,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -26,7 +28,13 @@ const (
 	mlkem1024CiphertextSize = 1568
 	mlkemSharedSecretSize   = 32
 
-	kmsStartupTimeout = 30 * time.Second
+	// kmsStartupTimeout bounds the KMS check at startup.
+	kmsStartupTimeout = 10 * time.Second
+	// kmsCallTimeout bounds each KMS call made for a rewrap. It is well inside
+	// the server's default write timeout.
+	kmsCallTimeout = 5 * time.Second
+	// kmsLoadRetryInterval spaces retries of a KMS key that failed to load.
+	kmsLoadRetryInterval = 30 * time.Second
 )
 
 // OIDMLKEM1024 is the NIST-assigned OID for ML-KEM-1024
@@ -36,6 +44,11 @@ var OIDMLKEM1024 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 3}
 var (
 	ErrMLKEMEnvelope = errors.New("invalid mlkem-wrapped key")
 	ErrMLKEMKey      = errors.New("invalid ML-KEM-1024 key")
+	// ErrMLKEMUnavailable marks a failure of the key service (AWS KMS) rather
+	// than of the request: throttling, access, credentials, network, timeout
+	// or a KMS key that isn't ML-KEM-1024. Callers should report it as a
+	// retryable server error, never as a tampered or malformed request.
+	ErrMLKEMUnavailable = errors.New("ML-KEM key service unavailable")
 )
 
 // mlkemEnvelope is the wire format of an `mlkem-wrapped` KAO's wrapped key.
@@ -62,18 +75,20 @@ type kemPKCS8 struct {
 	PrivateKey []byte
 }
 
-// mlkemDecapsulator recovers the ML-KEM shared secret for a KEM ciphertext.
-// The AWS KMS implementation never exposes the private key to this process.
-type mlkemDecapsulator interface {
-	Decapsulate(ctx context.Context, ciphertext []byte) ([]byte, error)
+// mlkemKeySource holds the private half of an ML-KEM-1024 key. The AWS KMS
+// implementation never exposes the private key to this process.
+type mlkemKeySource interface {
+	// publicKeyPEM returns the key's PEM SPKI public key.
+	publicKeyPEM(ctx context.Context) (string, error)
+	// decapsulate recovers the ML-KEM shared secret for a KEM ciphertext.
+	decapsulate(ctx context.Context, ciphertext []byte) ([]byte, error)
 }
 
 // StandardMLKEMCrypto is an ML-KEM-1024 KAS key. Its private half lives either
 // in AWS KMS (KMSKeyID set) or in a local PKCS#8 seed file (Private set).
 type StandardMLKEMCrypto struct {
 	KeyPairInfo
-	publicKeyPEM string
-	decapsulator mlkemDecapsulator
+	source mlkemKeySource
 }
 
 // kmsAPI is the subset of the AWS KMS client this package uses.
@@ -82,29 +97,121 @@ type kmsAPI interface {
 	Decapsulate(ctx context.Context, params *kms.DecapsulateInput, optFns ...func(*kms.Options)) (*kms.DecapsulateOutput, error)
 }
 
-type kmsDecapsulator struct {
-	client kmsAPI
-	keyID  string
+// kmsMLKEMKey is an ML-KEM-1024 key held in AWS KMS. It is loaded lazily: a
+// KMS problem at startup leaves this key unavailable (rewraps get a retryable
+// error) without stopping the other keys from loading. Until a load succeeds,
+// it is retried at most once every kmsLoadRetryInterval.
+type kmsMLKEMKey struct {
+	kid        string
+	configured string // kms_key_id from config: key ID, ARN or alias
+
+	mu      sync.Mutex
+	client  kmsAPI
+	keyARN  string // the key ARN that GetPublicKey returned
+	pubPEM  string
+	lastErr error
+	lastTry time.Time
+	now     func() time.Time
 }
 
-func (d kmsDecapsulator) Decapsulate(ctx context.Context, ciphertext []byte) ([]byte, error) {
-	out, err := d.client.Decapsulate(ctx, &kms.DecapsulateInput{
-		KeyId:                      aws.String(d.keyID),
+func newKMSMLKEMKey(kid, configured string) *kmsMLKEMKey {
+	return &kmsMLKEMKey{kid: kid, configured: configured, now: time.Now}
+}
+
+// load fetches and checks the KMS public key once. It holds the lock across
+// the KMS call so that concurrent rewraps don't each call KMS.
+func (k *kmsMLKEMKey) load(ctx context.Context) (string, kmsAPI, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.pubPEM != "" {
+		return k.keyARN, k.client, nil
+	}
+	if k.lastErr != nil && k.now().Sub(k.lastTry) < kmsLoadRetryInterval {
+		return "", nil, k.lastErr
+	}
+	k.lastTry = k.now()
+	k.lastErr = k.fetch(ctx)
+	if k.lastErr != nil {
+		return "", nil, k.lastErr
+	}
+	return k.keyARN, k.client, nil
+}
+
+func (k *kmsMLKEMKey) fetch(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, kmsCallTimeout)
+	defer cancel()
+	if k.client == nil {
+		client, err := newKMSClient(ctx, k.configured)
+		if err != nil {
+			return fmt.Errorf("%w: key [%s]: %w", ErrMLKEMUnavailable, k.kid, err)
+		}
+		k.client = client
+	}
+	out, err := k.client.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: aws.String(k.configured)})
+	if err != nil {
+		return fmt.Errorf("%w: key [%s]: kms get public key failed: %w", ErrMLKEMUnavailable, k.kid, err)
+	}
+	if out.KeySpec != kmstypes.KeySpecMlKem1024 {
+		return fmt.Errorf("%w: key [%s]: kms key spec is %q, want %q: %w", ErrMLKEMUnavailable, k.kid, out.KeySpec, kmstypes.KeySpecMlKem1024, ErrMLKEMKey)
+	}
+	if out.KeyUsage != kmstypes.KeyUsageTypeEncapsulateDecapsulate {
+		return fmt.Errorf("%w: key [%s]: kms key usage is %q, want %q: %w", ErrMLKEMUnavailable, k.kid, out.KeyUsage, kmstypes.KeyUsageTypeEncapsulateDecapsulate, ErrMLKEMKey)
+	}
+	raw, err := parseMLKEM1024SPKI(out.PublicKey)
+	if err != nil {
+		return fmt.Errorf("%w: key [%s]: %w", ErrMLKEMUnavailable, k.kid, err)
+	}
+	// Decapsulate by the key ARN, not an alias, so that moving the alias
+	// can't split the cached public key from the key that decapsulates.
+	k.keyARN = aws.ToString(out.KeyId)
+	if k.keyARN == "" {
+		k.keyARN = k.configured
+	}
+	k.pubPEM = mlkem1024PublicKeyPEM(raw)
+	return nil
+}
+
+func (k *kmsMLKEMKey) publicKeyPEM(ctx context.Context) (string, error) {
+	if _, _, err := k.load(ctx); err != nil {
+		return "", err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.pubPEM, nil
+}
+
+func (k *kmsMLKEMKey) decapsulate(ctx context.Context, ciphertext []byte) ([]byte, error) {
+	keyARN, client, err := k.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, kmsCallTimeout)
+	defer cancel()
+	out, err := client.Decapsulate(ctx, &kms.DecapsulateInput{
+		KeyId:                      aws.String(keyARN),
 		EncapsulationAlgorithm:     kmstypes.EncapsulationAlgorithmSpecMlKem,
 		SharedSecretCiphertextBlob: ciphertext,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("kms decapsulate failed: %w", err)
+		// The ciphertext length is checked before this call and ML-KEM
+		// decapsulation accepts any ciphertext of that length, so a KMS
+		// error here is a service, access or network problem, not tamper.
+		return nil, fmt.Errorf("%w: key [%s]: kms decapsulate failed: %w", ErrMLKEMUnavailable, k.kid, err)
 	}
 	return out.SharedSecret, nil
 }
 
-type localMLKEMDecapsulator struct {
-	dk *mlkem.DecapsulationKey1024
+type localMLKEMKey struct {
+	pubPEM string
+	dk     *mlkem.DecapsulationKey1024
 }
 
-func (d localMLKEMDecapsulator) Decapsulate(_ context.Context, ciphertext []byte) ([]byte, error) {
-	ss, err := d.dk.Decapsulate(ciphertext)
+func (k localMLKEMKey) publicKeyPEM(context.Context) (string, error) {
+	return k.pubPEM, nil
+}
+
+func (k localMLKEMKey) decapsulate(_ context.Context, ciphertext []byte) ([]byte, error) {
+	ss, err := k.dk.Decapsulate(ciphertext)
 	if err != nil {
 		return nil, fmt.Errorf("mlkem1024 decapsulate failed: %w", err)
 	}
@@ -125,47 +232,30 @@ var newKMSClient = func(ctx context.Context, keyID string) (kmsAPI, error) {
 	return kms.NewFromConfig(cfg), nil
 }
 
+// loadMLKEMKey loads an ML-KEM key. A configuration mistake (neither or both
+// of kms_key_id and private, or a bad local key file) is an error. A KMS
+// problem is not: it is logged, and the key stays unavailable until KMS
+// answers, so the RSA and EC keys still load.
 func loadMLKEMKey(k KeyPairInfo) (StandardMLKEMCrypto, error) {
 	switch {
 	case k.KMSKeyID != "" && k.Private != "":
 		return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: set only one of kms_key_id and private", k.KID)
 	case k.KMSKeyID != "":
+		key := newKMSMLKEMKey(k.KID, k.KMSKeyID)
 		ctx, cancel := context.WithTimeout(context.Background(), kmsStartupTimeout)
 		defer cancel()
-		client, err := newKMSClient(ctx, k.KMSKeyID)
-		if err != nil {
-			return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: %w", k.KID, err)
+		if _, err := key.publicKeyPEM(ctx); err != nil {
+			slog.Warn("ML-KEM KMS key not available yet; rewraps with it will fail until KMS answers",
+				slog.String("kid", k.KID),
+				slog.Any("error", err),
+			)
 		}
-		return loadKMSMLKEMKey(ctx, k, client)
+		return StandardMLKEMCrypto{KeyPairInfo: k, source: key}, nil
 	case k.Private != "":
 		return loadLocalMLKEMKey(k)
 	default:
 		return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: ML-KEM key needs kms_key_id or private", k.KID)
 	}
-}
-
-// loadKMSMLKEMKey checks that the KMS key is an ML-KEM-1024 decapsulation key
-// and caches its public key. It fails at startup rather than at first rewrap.
-func loadKMSMLKEMKey(ctx context.Context, k KeyPairInfo, client kmsAPI) (StandardMLKEMCrypto, error) {
-	out, err := client.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: aws.String(k.KMSKeyID)})
-	if err != nil {
-		return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: kms get public key failed: %w", k.KID, err)
-	}
-	if out.KeySpec != kmstypes.KeySpecMlKem1024 {
-		return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: kms key spec is %q, want %q: %w", k.KID, out.KeySpec, kmstypes.KeySpecMlKem1024, ErrMLKEMKey)
-	}
-	if out.KeyUsage != kmstypes.KeyUsageTypeEncapsulateDecapsulate {
-		return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: kms key usage is %q, want %q: %w", k.KID, out.KeyUsage, kmstypes.KeyUsageTypeEncapsulateDecapsulate, ErrMLKEMKey)
-	}
-	raw, err := parseMLKEM1024SPKI(out.PublicKey)
-	if err != nil {
-		return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: %w", k.KID, err)
-	}
-	return StandardMLKEMCrypto{
-		KeyPairInfo:  k,
-		publicKeyPEM: mlkem1024PublicKeyPEM(raw),
-		decapsulator: kmsDecapsulator{client: client, keyID: k.KMSKeyID},
-	}, nil
 }
 
 func loadLocalMLKEMKey(k KeyPairInfo) (StandardMLKEMCrypto, error) {
@@ -178,9 +268,8 @@ func loadLocalMLKEMKey(k KeyPairInfo) (StandardMLKEMCrypto, error) {
 		return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: %w", k.KID, err)
 	}
 	return StandardMLKEMCrypto{
-		KeyPairInfo:  k,
-		publicKeyPEM: mlkem1024PublicKeyPEM(dk.EncapsulationKey().Bytes()),
-		decapsulator: localMLKEMDecapsulator{dk: dk},
+		KeyPairInfo: k,
+		source:      localMLKEMKey{pubPEM: mlkem1024PublicKeyPEM(dk.EncapsulationKey().Bytes()), dk: dk},
 	}, nil
 }
 
@@ -198,7 +287,7 @@ func (k StandardMLKEMCrypto) unwrap(ctx context.Context, wrapped []byte) ([]byte
 	if len(env.KEMCiphertext) != mlkem1024CiphertextSize {
 		return nil, fmt.Errorf("%w: ciphertext is %d bytes, want %d", ErrMLKEMEnvelope, len(env.KEMCiphertext), mlkem1024CiphertextSize)
 	}
-	ss, err := k.decapsulator.Decapsulate(ctx, env.KEMCiphertext)
+	ss, err := k.source.decapsulate(ctx, env.KEMCiphertext)
 	if err != nil {
 		return nil, err
 	}
@@ -269,8 +358,14 @@ func mlkem1024PublicKeyPEM(raw []byte) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
+// HasMLKEMKey reports whether kid names an ML-KEM key, without calling KMS.
+func (s StandardCrypto) HasMLKEMKey(kid string) bool {
+	_, ok := s.keysByID[kid].(StandardMLKEMCrypto)
+	return ok
+}
+
 // MLKEMPublicKey returns the PEM SPKI public key of an ML-KEM key.
-func (s StandardCrypto) MLKEMPublicKey(kid string) (string, error) {
+func (s StandardCrypto) MLKEMPublicKey(ctx context.Context, kid string) (string, error) {
 	k, ok := s.keysByID[kid]
 	if !ok {
 		return "", fmt.Errorf("no ml-kem key with id [%s]: %w", kid, ErrCertNotFound)
@@ -279,5 +374,5 @@ func (s StandardCrypto) MLKEMPublicKey(kid string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("key with id [%s] is not an ML-KEM key: %w", kid, ErrCertNotFound)
 	}
-	return mk.publicKeyPEM, nil
+	return mk.source.publicKeyPEM(ctx)
 }

@@ -54,6 +54,11 @@ func (p *Provider) LegacyPublicKey(ctx context.Context, req *connect.Request[kas
 	if algorithm == "" {
 		algorithm = security.AlgorithmRSA2048
 	}
+	// The legacy endpoint returns no kid, and an mlkem-wrapped KAO without a
+	// kid can't be rewrapped, so it doesn't serve ML-KEM keys.
+	if algorithm == security.AlgorithmMLKEM1024 {
+		return nil, connect.NewError(connect.CodeNotFound, errors.Join(ErrConfig, errors.New("mlkem:1024 is served only by PublicKey")))
+	}
 	var pem string
 	var err error
 
@@ -81,7 +86,7 @@ func (p *Provider) LegacyPublicKey(ctx context.Context, req *connect.Request[kas
 			p.Logger.ErrorContext(ctx, "keyDetails.ExportCertificate failed", slog.Any("error", err))
 			return nil, connect.NewError(connect.CodeInternal, errors.Join(ErrConfig, errors.New("configuration error")))
 		}
-	case security.AlgorithmRSA2048, security.AlgorithmMLKEM1024:
+	case security.AlgorithmRSA2048:
 		fallthrough
 	case "":
 		// For RSA keys, return the public key in PKCS8 format
@@ -136,7 +141,9 @@ func (p *Provider) PublicKey(ctx context.Context, req *connect.Request[kaspb.Pub
 			)
 			return nil, connect.NewError(connect.CodeInternal, ErrInternal)
 		}
-		if req.Msg.GetV() == "1" {
+		// An ML-KEM key always comes with its kid: rewrap refuses an
+		// mlkem-wrapped KAO without one.
+		if req.Msg.GetV() == "1" && algorithm != security.AlgorithmMLKEM1024 {
 			p.Logger.WarnContext(ctx,
 				"hiding kid in public key response for legacy client",
 				slog.String("kid", kid),

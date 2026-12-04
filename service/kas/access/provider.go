@@ -157,13 +157,21 @@ func (kasCfg *KASConfig) UpgradeMapToKeyring(c *security.StandardCrypto) {
 		}
 		deprecatedOrDefault(kasCfg.ECCertID, security.AlgorithmECP256R1)
 		deprecatedOrDefault(kasCfg.RSACertID, security.AlgorithmRSA2048)
-		// An ML-KEM key in the crypto provider is served as a current key.
-		// It is never a legacy key: mlkem-wrapped KAOs always carry a kid.
-		if kid := c.FindKID(security.AlgorithmMLKEM1024); kid != "" {
+		// A lone ML-KEM key in the crypto provider is served as the current
+		// key. It is never a legacy key: mlkem-wrapped KAOs always carry a
+		// kid. With several, which is current must be set in the keyring;
+		// picking one here would be random at each start.
+		mlkemKIDs, _ := c.ListKIDsByAlgorithm(security.AlgorithmMLKEM1024)
+		switch len(mlkemKIDs) {
+		case 0:
+		case 1:
 			kasCfg.Keyring = append(kasCfg.Keyring, CurrentKeyFor{
 				Algorithm: security.AlgorithmMLKEM1024,
-				KID:       kid,
+				KID:       mlkemKIDs[0],
 			})
+		default:
+			slog.Warn("several ML-KEM keys and no keyring; none is served as current until the keyring names one",
+				slog.Any("kids", mlkemKIDs))
 		}
 	default:
 		kasCfg.Keyring = append(kasCfg.Keyring, inferLegacyKeys(kasCfg.Keyring)...)

@@ -303,10 +303,52 @@ Environment Variable: `OPENTDF_SERVER_CRYPTOPROVIDER_STANDARD='[{"alg":"rsa:2048
 | Field                               | Description                                                               | Default    |
 | ----------------------------------- | ------------------------------------------------------------------------- | ---------- |
 | `cryptoProvider.type`               | The type of crypto provider to use.                                       | `standard` |
-| `cryptoProvider.standard.*.alg`     | An enum for the associated crypto type. E.g. `rsa:2048` or `ec:secp256r1` |            |
+| `cryptoProvider.standard.*.alg`     | An enum for the associated crypto type. E.g. `rsa:2048`, `ec:secp256r1` or `mlkem:1024` |            |
 | `cryptoProvider.standard.*.kid`     | A short, globally unique, stable identifier for this keypair.             |            |
 | `cryptoProvider.standard.*.private` | Path to the private key as a PEM file.                                    |            |
 | `cryptoProvider.standard.*.cert`    | (Optional) Path to a public cert for the keypair.                         |            |
+| `cryptoProvider.standard.*.kms_key_id` | `mlkem:1024` only: an AWS KMS key ID, key ARN or alias that holds the private key. Set this or `private`, not both. |            |
+
+#### ML-KEM-1024 keys
+
+An `mlkem:1024` key unwraps `mlkem-wrapped` key access objects (pure ML-KEM-1024, FIPS 203).
+Its private half is either a local PKCS#8 PEM file holding the 64-byte seed (`private`),
+or an AWS KMS key with key spec `ML_KEM_1024` and key usage `ENCAPSULATE_DECAPSULATE` (`kms_key_id`).
+`cert` is ignored for ML-KEM keys. The KAS serves them only when `kas.preview.mlkem_tdf_enabled` is on.
+
+With `kms_key_id`, the private key never leaves KMS:
+
+- The KAS uses the default AWS credential chain (environment, shared config, instance or task role).
+  The region comes from the key ARN, otherwise from the AWS configuration.
+- The identity it runs as needs `kms:GetPublicKey` and `kms:Decapsulate` on the key.
+- At startup the KAS fetches and checks the public key. If KMS can't be reached, access is denied,
+  or the key isn't ML-KEM-1024, the KAS logs a warning and still starts with its other keys;
+  it retries the KMS key at most every 30 seconds, and until it loads, rewraps with it fail
+  with a retryable `unavailable` error, not a `bad request`.
+- Each rewrap makes one `Decapsulate` call, with a 5 second timeout, by the key ARN that
+  `GetPublicKey` returned, so moving an alias later doesn't affect a running KAS.
+- A rewrap request may carry at most 8 `mlkem-wrapped` key access objects.
+
+```yaml
+server:
+  cryptoProvider:
+    standard:
+      keys:
+        - kid: m1
+          alg: mlkem:1024
+          kms_key_id: arn:aws:kms:us-east-1:111122223333:key/0b9d3a4e-1111-2222-3333-444455556666
+services:
+  kas:
+    preview:
+      mlkem_tdf_enabled: true
+    keyring:
+      - kid: m1
+        alg: mlkem:1024
+```
+
+ML-KEM keys are not served by the legacy public key endpoint, which returns no key ID,
+and are not available when `kas.preview.key_management` is on.
+With no `keyring`, a single ML-KEM key is served as the current one; with several, list the current one in the `keyring`.
 
 ### Tracing Configuration
 
@@ -422,6 +464,7 @@ Environment Variable: `OPENTDF_SERVICES_KAS_KEYRING='[{"kid":"k1","alg":"rsa:204
 | `keyring.*.legacy`       | Indicates this may be used for TDFs with no key ID; default if all unspecified. | inferred |
 | `preview.ec_tdf_enabled` | Whether tdf based ecc support is enabled.                                       | `false`  |
 | `preview.key_management` | Whether new key management features are enabled.                                | `false`  |
+| `preview.mlkem_tdf_enabled` | Whether `mlkem:1024` keys and `mlkem-wrapped` rewraps are enabled. See [ML-KEM-1024 keys](#ml-kem-1024-keys). | `false`  |
 | `root_key`               | Key needed when new key_management functionality is enabled.                    |          |
 | `enforce_dissem`         | Enforce each policy's `dissem` list against the requester's token `sub`, for every caller. See below. | `false`  |
 

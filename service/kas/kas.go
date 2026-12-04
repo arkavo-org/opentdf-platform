@@ -156,7 +156,8 @@ func registerKASWellKnown(srp serviceregistry.RegistrationParams, kasCfg access.
 		if k.Legacy || k.Algorithm == "" {
 			continue
 		}
-		if k.Algorithm == security.AlgorithmMLKEM1024 && !kasCfg.Preview.MLKEMTDFEnabled {
+		// With key management on, the key index can't serve ML-KEM keys.
+		if k.Algorithm == security.AlgorithmMLKEM1024 && (!kasCfg.Preview.MLKEMTDFEnabled || kasCfg.Preview.KeyManagement) {
 			continue
 		}
 		if _, ok := seen[k.Algorithm]; ok {

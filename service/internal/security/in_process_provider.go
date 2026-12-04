@@ -60,7 +60,7 @@ func (k *KeyDetailsAdapter) ExportPrivateKey(_ context.Context) (*trust.PrivateK
 	return nil, errors.New("private key export not supported")
 }
 
-func (k *KeyDetailsAdapter) ExportPublicKey(_ context.Context, format trust.KeyType) (string, error) {
+func (k *KeyDetailsAdapter) ExportPublicKey(ctx context.Context, format trust.KeyType) (string, error) {
 	kid := string(k.id)
 	switch format {
 	case trust.KeyTypeJWK:
@@ -81,7 +81,7 @@ func (k *KeyDetailsAdapter) ExportPublicKey(_ context.Context, format trust.KeyT
 		return jwkKey, nil
 	case trust.KeyTypePKCS8:
 		if k.algorithm == AlgorithmMLKEM1024 {
-			return k.cryptoProvider.MLKEMPublicKey(kid)
+			return k.cryptoProvider.MLKEMPublicKey(ctx, kid)
 		}
 		// Try to get the key as an RSA key first
 		if rsaKey, err := k.cryptoProvider.RSAPublicKey(kid); err == nil {
@@ -178,7 +178,10 @@ func (a *InProcessProvider) FindKeyByID(_ context.Context, id trust.KeyIdentifie
 		// This is a hack since the original provider doesn't have a way to check if a key exists
 		switch alg {
 		case AlgorithmMLKEM1024:
-			if _, err := a.cryptoProvider.MLKEMPublicKey(string(id)); err == nil {
+			// Checked without calling KMS, so an ML-KEM key that KMS can't
+			// serve right now is still found, and its rewraps fail as
+			// unavailable rather than as an unknown key.
+			if a.cryptoProvider.HasMLKEMKey(string(id)) {
 				return &KeyDetailsAdapter{
 					id:             id,
 					algorithm:      ocrypto.KeyType(alg),
@@ -371,7 +374,7 @@ func (a *InProcessProvider) determineKeyType(_ context.Context, kid string) (str
 	}
 
 	// Then try ML-KEM
-	if _, err := a.cryptoProvider.MLKEMPublicKey(kid); err == nil {
+	if a.cryptoProvider.HasMLKEMKey(kid) {
 		return AlgorithmMLKEM1024, nil
 	}
 
