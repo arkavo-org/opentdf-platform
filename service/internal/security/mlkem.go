@@ -28,9 +28,7 @@ const (
 	mlkem1024CiphertextSize = 1568
 	mlkemSharedSecretSize   = 32
 
-	// kmsStartupTimeout bounds the KMS check at startup.
-	kmsStartupTimeout = 10 * time.Second
-	// kmsCallTimeout bounds each KMS call made for a rewrap. It is well inside
+	// kmsCallTimeout bounds each KMS call, at startup and for a rewrap. It is well inside
 	// the server's default write timeout.
 	kmsCallTimeout = 5 * time.Second
 	// kmsLoadRetryInterval spaces retries of a KMS key that failed to load.
@@ -138,7 +136,11 @@ func (k *kmsMLKEMKey) load(ctx context.Context) (string, kmsAPI, error) {
 }
 
 func (k *kmsMLKEMKey) fetch(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, kmsCallTimeout)
+	// The result is cached for every caller, so it must not depend on this
+	// caller's cancellation or deadline: a client that gives up early would
+	// otherwise leave its context error as lastErr and block the key for the
+	// whole retry interval.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kmsCallTimeout)
 	defer cancel()
 	if k.client == nil {
 		client, err := newKMSClient(ctx, k.configured)
@@ -242,9 +244,7 @@ func loadMLKEMKey(k KeyPairInfo) (StandardMLKEMCrypto, error) {
 		return StandardMLKEMCrypto{}, fmt.Errorf("key [%s]: set only one of kms_key_id and private", k.KID)
 	case k.KMSKeyID != "":
 		key := newKMSMLKEMKey(k.KID, k.KMSKeyID)
-		ctx, cancel := context.WithTimeout(context.Background(), kmsStartupTimeout)
-		defer cancel()
-		if _, err := key.publicKeyPEM(ctx); err != nil {
+		if _, err := key.publicKeyPEM(context.Background()); err != nil {
 			slog.Warn("ML-KEM KMS key not available yet; rewraps with it will fail until KMS answers",
 				slog.String("kid", k.KID),
 				slog.Any("error", err),

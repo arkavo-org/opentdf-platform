@@ -70,7 +70,10 @@ type fakeKMS struct {
 	publicDER []byte
 	keyARN    string // KeyId that GetPublicKey reports; defaults to the input
 	getErr    error
-	decapErr  error
+	// respectCancel makes GetPublicKey fail on a cancelled context, as the
+	// real client does.
+	respectCancel bool
+	decapErr      error
 
 	getCalls        int
 	lastDecapsulate *kms.DecapsulateInput
@@ -90,8 +93,11 @@ func newFakeKMS(t *testing.T) *fakeKMS {
 	}
 }
 
-func (f *fakeKMS) GetPublicKey(_ context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+func (f *fakeKMS) GetPublicKey(ctx context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
 	f.getCalls++
+	if f.respectCancel && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
@@ -311,6 +317,30 @@ func TestMLKEMKMSUnavailableAtStartup(t *testing.T) {
 	_, err = sc.Decrypt(t.Context(), "mlkem1", wrapped, nil)
 	require.NoError(t, err)
 	require.Equal(t, 2, f.getCalls, "the public key is cached once loaded")
+}
+
+func TestMLKEMKMSLoadIgnoresCallerCancel(t *testing.T) {
+	f := newFakeKMS(t)
+	f.getErr = errors.New("ThrottlingException")
+	withFakeKMS(t, f)
+	sc, err := loadKeys([]KeyPairInfo{{Algorithm: AlgorithmMLKEM1024, KID: "mlkem1", KMSKeyID: testKMSKeyARN}})
+	require.NoError(t, err)
+
+	// Let the retry interval pass, then load with a caller that already gave up.
+	mk, ok := sc.keysByID["mlkem1"].(StandardMLKEMCrypto)
+	require.True(t, ok)
+	key, ok := mk.source.(*kmsMLKEMKey)
+	require.True(t, ok)
+	now := time.Now().Add(kmsLoadRetryInterval)
+	key.now = func() time.Time { return now }
+	f.getErr = nil
+	f.respectCancel = true
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pemStr, err := sc.MLKEMPublicKey(ctx, "mlkem1")
+	require.NoError(t, err, "a cancelled caller must not fail or poison the shared load")
+	require.NotEmpty(t, pemStr)
 }
 
 func TestMLKEMKMSAliasUsesKeyARN(t *testing.T) {
