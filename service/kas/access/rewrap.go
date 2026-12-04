@@ -780,6 +780,11 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 			}
 
 			kid := trust.KeyIdentifier(kao.GetKeyAccessObject().GetKid())
+			if p.isMLKEMKey(ctx, kid) {
+				p.Logger.WarnContext(ctx, "ec-wrapped kao names an ML-KEM key")
+				failedKAORewrap(results, kao, err400("key type mismatch"))
+				continue
+			}
 			dek, err = p.KeyDelegator.Decrypt(ctx, kid, kao.GetKeyAccessObject().GetWrappedKey(), compressedKey)
 			if err != nil {
 				p.Logger.WarnContext(ctx, "failed to decrypt EC key", slog.Any("error", err))
@@ -801,6 +806,11 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 			}
 
 			kid := trust.KeyIdentifier(kao.GetKeyAccessObject().GetKid())
+			if !p.isMLKEMKey(ctx, kid) {
+				p.Logger.WarnContext(ctx, "mlkem-wrapped kao names a key that is not ML-KEM")
+				failedKAORewrap(results, kao, err400("key type mismatch"))
+				continue
+			}
 			dek, err = p.KeyDelegator.Decrypt(ctx, kid, kao.GetKeyAccessObject().GetWrappedKey(), nil)
 			if err != nil {
 				p.Logger.WarnContext(ctx, "failed to decrypt ML-KEM key", slog.Any("error", err))
@@ -811,6 +821,13 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 			var kidsToCheck []trust.KeyIdentifier
 			if kao.GetKeyAccessObject().GetKid() != "" {
 				kid := trust.KeyIdentifier(kao.GetKeyAccessObject().GetKid())
+				// An ML-KEM key only unwraps mlkem-wrapped KAOs, so the
+				// mlkem_tdf_enabled flag can't be bypassed through this path.
+				if p.isMLKEMKey(ctx, kid) {
+					p.Logger.WarnContext(ctx, "wrapped kao names an ML-KEM key")
+					failedKAORewrap(results, kao, err400("key type mismatch"))
+					continue
+				}
 				kidsToCheck = []trust.KeyIdentifier{kid}
 			} else {
 				kidsToCheck = p.listLegacyKeys(ctx)
@@ -884,6 +901,16 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 	}
 
 	return policy, results, nil
+}
+
+// isMLKEMKey reports whether kid names an ML-KEM-1024 key. A kid that can't
+// be found is not an ML-KEM key; its Decrypt call fails later on its own.
+func (p *Provider) isMLKEMKey(ctx context.Context, kid trust.KeyIdentifier) bool {
+	kd, err := p.KeyDelegator.FindKeyByID(ctx, kid)
+	if err != nil || kd == nil {
+		return false
+	}
+	return string(kd.Algorithm()) == security.AlgorithmMLKEM1024
 }
 
 func (p *Provider) listLegacyKeys(ctx context.Context) []trust.KeyIdentifier {

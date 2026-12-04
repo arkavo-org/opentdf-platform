@@ -2,13 +2,18 @@ package access
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/mlkem"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -142,6 +147,41 @@ func TestVerifyRewrapRequestsMLKEM(t *testing.T) {
 		require.Error(t, err)
 		require.Error(t, results["kao"].Error)
 	})
+
+	t.Run("mlkem-wrapped with a key that is not ML-KEM", func(t *testing.T) {
+		p, dk := newMLKEMProvider(t, true)
+		_, results, err := p.verifyRewrapRequests(t.Context(), mlkemRewrapRequest(t, dk.EncapsulationKey(), "unknown"))
+		require.Error(t, err)
+		require.ErrorContains(t, results["kao"].Error, "key type mismatch")
+	})
+
+	// A "wrapped" or "ec-wrapped" KAO that names the ML-KEM key must not reach
+	// it, with the preview flag off or on.
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wrapped with ML-KEM kid, enabled=%v", enabled), func(t *testing.T) {
+			p, dk := newMLKEMProvider(t, enabled)
+			req := mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1")
+			req.KeyAccessObjects[0].KeyAccessObject.KeyType = "wrapped"
+			_, results, err := p.verifyRewrapRequests(t.Context(), req)
+			require.Error(t, err)
+			require.ErrorContains(t, results["kao"].Error, "key type mismatch")
+		})
+
+		t.Run(fmt.Sprintf("ec-wrapped with ML-KEM kid, enabled=%v", enabled), func(t *testing.T) {
+			p, dk := newMLKEMProvider(t, enabled)
+			p.Preview.ECTDFEnabled = true
+			eph, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			pkix, err := x509.MarshalPKIXPublicKey(&eph.PublicKey)
+			require.NoError(t, err)
+			req := mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1")
+			req.KeyAccessObjects[0].KeyAccessObject.KeyType = "ec-wrapped"
+			req.KeyAccessObjects[0].KeyAccessObject.EphemeralPublicKey = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pkix}))
+			_, results, err := p.verifyRewrapRequests(t.Context(), req)
+			require.Error(t, err)
+			require.ErrorContains(t, results["kao"].Error, "key type mismatch")
+		})
+	}
 }
 
 func TestPublicKeyMLKEM(t *testing.T) {
