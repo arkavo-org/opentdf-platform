@@ -786,6 +786,27 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 				failedKAORewrap(results, kao, err400("bad request"))
 				continue
 			}
+		case "mlkem-wrapped":
+			if !p.Preview.MLKEMTDFEnabled {
+				p.Logger.WarnContext(ctx, "mlkem-wrapped not enabled")
+				failedKAORewrap(results, kao, err400("mlkem-wrapped not enabled"))
+				continue
+			}
+
+			// ML-KEM KAOs always name their key; there is no legacy fallback.
+			if kao.GetKeyAccessObject().GetKid() == "" {
+				p.Logger.WarnContext(ctx, "mlkem-wrapped kao without kid")
+				failedKAORewrap(results, kao, err400("kid required for mlkem-wrapped"))
+				continue
+			}
+
+			kid := trust.KeyIdentifier(kao.GetKeyAccessObject().GetKid())
+			dek, err = p.KeyDelegator.Decrypt(ctx, kid, kao.GetKeyAccessObject().GetWrappedKey(), nil)
+			if err != nil {
+				p.Logger.WarnContext(ctx, "failed to decrypt ML-KEM key", slog.Any("error", err))
+				failedKAORewrap(results, kao, err400("bad request"))
+				continue
+			}
 		case "wrapped":
 			var kidsToCheck []trust.KeyIdentifier
 			if kao.GetKeyAccessObject().GetKid() != "" {

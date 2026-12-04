@@ -38,6 +38,10 @@ type KeyPairInfo struct {
 	// Implementation specific locator for private key;
 	// for 'standard' crypto service this is the path to a PEM file
 	Private string `mapstructure:"private" json:"private"`
+	// Optional AWS KMS key ID or ARN holding the private key, in place of
+	// Private. Supported for mlkem:1024 keys; the key must have key spec
+	// ML_KEM_1024 and usage ENCAPSULATE_DECAPSULATE.
+	KMSKeyID string `mapstructure:"kms_key_id" json:"kms_key_id,omitempty"`
 	// Optional locator for the corresponding certificate.
 	// If not found, only public key (derivable from Private) is available.
 	Certificate string `mapstructure:"cert" json:"cert"`
@@ -132,6 +136,12 @@ func loadKeys(ks []KeyPairInfo) (*StandardCrypto, error) {
 }
 
 func loadKey(k KeyPairInfo) (any, error) {
+	if k.Algorithm == AlgorithmMLKEM1024 {
+		return loadMLKEMKey(k)
+	}
+	if k.KMSKeyID != "" {
+		return nil, fmt.Errorf("key [%s]: kms_key_id is only supported for %s keys", k.KID, AlgorithmMLKEM1024)
+	}
 	privatePEM, err := os.ReadFile(k.Private)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read private key file [%s]: %w", k.Private, err)
@@ -394,7 +404,7 @@ func (s *StandardCrypto) ECDecrypt(ctx context.Context, keyID string, ephemeralP
 }
 
 // Decrypt implements the SecurityProvider Decrypt method
-func (s *StandardCrypto) Decrypt(_ context.Context, keyID trust.KeyIdentifier, ciphertext []byte, ephemeralPublicKey []byte) (ocrypto.ProtectedKey, error) {
+func (s *StandardCrypto) Decrypt(ctx context.Context, keyID trust.KeyIdentifier, ciphertext []byte, ephemeralPublicKey []byte) (ocrypto.ProtectedKey, error) {
 	kid := string(keyID)
 	ska, ok := s.keysByID[kid]
 	if !ok {
@@ -437,6 +447,16 @@ func (s *StandardCrypto) Decrypt(_ context.Context, keyID trust.KeyIdentifier, c
 		rawKey, err = key.asymDecryption.Decrypt(ciphertext)
 		if err != nil {
 			return nil, fmt.Errorf("error decrypting data: %w", err)
+		}
+
+	case StandardMLKEMCrypto:
+		if len(ephemeralPublicKey) > 0 {
+			return nil, errors.New("ephemeral public key should not be provided for ML-KEM decryption")
+		}
+
+		rawKey, err = key.unwrap(ctx, ciphertext)
+		if err != nil {
+			return nil, err
 		}
 
 	default:

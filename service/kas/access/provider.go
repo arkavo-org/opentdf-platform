@@ -81,6 +81,10 @@ func DecodeKASConfig(in config.ServiceConfig) (KASConfig, error) {
 type Preview struct {
 	ECTDFEnabled  bool `mapstructure:"ec_tdf_enabled" json:"ec_tdf_enabled"`
 	KeyManagement bool `mapstructure:"key_management" json:"key_management"`
+	// MLKEMTDFEnabled enables rewrap of `mlkem-wrapped` KAOs (pure
+	// ML-KEM-1024, FIPS 203) and serving mlkem:1024 public keys.
+	// Same key as upstream opentdf/platform.
+	MLKEMTDFEnabled bool `mapstructure:"mlkem_tdf_enabled" json:"mlkem_tdf_enabled"`
 }
 
 // Specifies the preferred/default key for a given algorithm type.
@@ -153,6 +157,14 @@ func (kasCfg *KASConfig) UpgradeMapToKeyring(c *security.StandardCrypto) {
 		}
 		deprecatedOrDefault(kasCfg.ECCertID, security.AlgorithmECP256R1)
 		deprecatedOrDefault(kasCfg.RSACertID, security.AlgorithmRSA2048)
+		// An ML-KEM key in the crypto provider is served as a current key.
+		// It is never a legacy key: mlkem-wrapped KAOs always carry a kid.
+		if kid := c.FindKID(security.AlgorithmMLKEM1024); kid != "" {
+			kasCfg.Keyring = append(kasCfg.Keyring, CurrentKeyFor{
+				Algorithm: security.AlgorithmMLKEM1024,
+				KID:       kid,
+			})
+		}
 	default:
 		kasCfg.Keyring = append(kasCfg.Keyring, inferLegacyKeys(kasCfg.Keyring)...)
 	}

@@ -22,6 +22,11 @@ const (
 )
 
 func (p *Provider) lookupKid(ctx context.Context, algorithm string) (string, error) {
+	if algorithm == security.AlgorithmMLKEM1024 && !p.Preview.MLKEMTDFEnabled {
+		p.Logger.WarnContext(ctx, "mlkem public key requested but mlkem_tdf_enabled is off")
+		return "", connect.NewError(connect.CodeNotFound, errors.Join(ErrConfig, errors.New("no default key for algorithm")))
+	}
+
 	if p.KeyDelegator != nil {
 		k, err := p.KeyDelegator.FindKeyByAlgorithm(ctx, algorithm, false)
 		if err == nil {
@@ -76,7 +81,7 @@ func (p *Provider) LegacyPublicKey(ctx context.Context, req *connect.Request[kas
 			p.Logger.ErrorContext(ctx, "keyDetails.ExportCertificate failed", slog.Any("error", err))
 			return nil, connect.NewError(connect.CodeInternal, errors.Join(ErrConfig, errors.New("configuration error")))
 		}
-	case security.AlgorithmRSA2048:
+	case security.AlgorithmRSA2048, security.AlgorithmMLKEM1024:
 		fallthrough
 	case "":
 		// For RSA keys, return the public key in PKCS8 format
@@ -153,6 +158,12 @@ func (p *Provider) PublicKey(ctx context.Context, req *connect.Request[kaspb.Pub
 		// For EC keys, export the public key
 		ecPublicKeyPem, err := keyDetails.ExportPublicKey(ctx, trust.KeyTypePKCS8)
 		return r(ecPublicKeyPem, kid, err)
+	case security.AlgorithmMLKEM1024:
+		switch fmt {
+		case "pkcs8", "":
+			mlkemPublicKeyPem, err := keyDetails.ExportPublicKey(ctx, trust.KeyTypePKCS8)
+			return r(mlkemPublicKeyPem, kid, err)
+		}
 	case security.AlgorithmRSA2048:
 		fallthrough
 	case "":

@@ -1,0 +1,172 @@
+package access
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/mlkem"
+	"crypto/sha256"
+	"encoding/asn1"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+	"github.com/opentdf/platform/lib/ocrypto"
+	kaspb "github.com/opentdf/platform/protocol/go/kas"
+	"github.com/opentdf/platform/service/internal/security"
+	"github.com/opentdf/platform/service/logger"
+	"github.com/opentdf/platform/service/trust"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
+)
+
+var testOIDMLKEM1024 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 3}
+
+// newMLKEMProvider builds a KAS provider over the in-process key service with
+// one local ML-KEM-1024 key, "mlkem1".
+func newMLKEMProvider(t *testing.T, enabled bool) (*Provider, *mlkem.DecapsulationKey1024) {
+	t.Helper()
+	dk, err := mlkem.GenerateKey1024()
+	require.NoError(t, err)
+
+	inner, err := asn1.MarshalWithParams(dk.Bytes(), "tag:0,implicit")
+	require.NoError(t, err)
+	der, err := asn1.Marshal(struct {
+		Version    int
+		Algorithm  struct{ Algorithm asn1.ObjectIdentifier }
+		PrivateKey []byte
+	}{
+		Algorithm:  struct{ Algorithm asn1.ObjectIdentifier }{testOIDMLKEM1024},
+		PrivateKey: inner,
+	})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "mlkem.pem")
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600))
+
+	sc, err := security.NewStandardCrypto(security.StandardConfig{Keys: []security.KeyPairInfo{{
+		Algorithm: security.AlgorithmMLKEM1024,
+		KID:       "mlkem1",
+		Private:   path,
+	}}})
+	require.NoError(t, err)
+
+	inProcess := security.NewSecurityProviderAdapter(sc, []string{"mlkem1"}, nil)
+	delegator := trust.NewDelegatingKeyService(inProcess, logger.CreateTestLogger(), nil)
+	delegator.RegisterKeyManagerCtx(inProcess.Name(), func(_ context.Context, _ *trust.KeyManagerFactoryOptions) (trust.KeyManager, error) {
+		return inProcess, nil
+	})
+	delegator.SetDefaultMode(inProcess.Name(), "", nil)
+
+	cfg := KASConfig{Keyring: []CurrentKeyFor{{Algorithm: security.AlgorithmMLKEM1024, KID: "mlkem1"}}}
+	cfg.Preview.MLKEMTDFEnabled = enabled
+	return &Provider{
+		KeyDelegator: delegator,
+		KASConfig:    cfg,
+		Logger:       logger.CreateTestLogger(),
+		Tracer:       noop.NewTracerProvider().Tracer(""),
+	}, dk
+}
+
+func mlkemWrap(t *testing.T, ek *mlkem.EncapsulationKey1024, dek []byte) []byte {
+	t.Helper()
+	ss, ct := ek.Encapsulate()
+	gcm, err := ocrypto.NewAESGcm(ss)
+	require.NoError(t, err)
+	encDEK, err := gcm.Encrypt(dek)
+	require.NoError(t, err)
+	der, err := asn1.Marshal(struct {
+		KEMCiphertext []byte `asn1:"tag:0"`
+		EncryptedDEK  []byte `asn1:"tag:1"`
+	}{ct, encDEK})
+	require.NoError(t, err)
+	return der
+}
+
+func mlkemRewrapRequest(t *testing.T, ek *mlkem.EncapsulationKey1024, kid string) *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+	t.Helper()
+	policyJSON, err := json.Marshal(&Policy{UUID: uuid.New()})
+	require.NoError(t, err)
+	policyB64 := base64.StdEncoding.EncodeToString(policyJSON)
+
+	dek := []byte("0123456789abcdef0123456789abcdef")
+	mac := hmac.New(sha256.New, dek)
+	mac.Write([]byte(policyB64))
+
+	return &kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		Policy: &kaspb.UnsignedRewrapRequest_WithPolicy{Id: "policy", Body: policyB64},
+		KeyAccessObjects: []*kaspb.UnsignedRewrapRequest_WithKeyAccessObject{{
+			KeyAccessObjectId: "kao",
+			KeyAccessObject: &kaspb.KeyAccess{
+				KeyType:       "mlkem-wrapped",
+				Kid:           kid,
+				WrappedKey:    mlkemWrap(t, ek, dek),
+				PolicyBinding: &kaspb.PolicyBinding{Hash: base64.StdEncoding.EncodeToString(mac.Sum(nil))},
+			},
+		}},
+	}
+}
+
+func TestVerifyRewrapRequestsMLKEM(t *testing.T) {
+	t.Run("enabled", func(t *testing.T) {
+		p, dk := newMLKEMProvider(t, true)
+		_, results, err := p.verifyRewrapRequests(t.Context(), mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1"))
+		require.NoError(t, err)
+		require.NoError(t, results["kao"].Error)
+		require.NotNil(t, results["kao"].DEK)
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		p, dk := newMLKEMProvider(t, false)
+		_, results, err := p.verifyRewrapRequests(t.Context(), mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1"))
+		require.Error(t, err)
+		require.ErrorContains(t, results["kao"].Error, "mlkem-wrapped not enabled")
+	})
+
+	t.Run("missing kid", func(t *testing.T) {
+		p, dk := newMLKEMProvider(t, true)
+		_, results, err := p.verifyRewrapRequests(t.Context(), mlkemRewrapRequest(t, dk.EncapsulationKey(), ""))
+		require.Error(t, err)
+		require.ErrorContains(t, results["kao"].Error, "kid required")
+	})
+
+	t.Run("wrong key", func(t *testing.T) {
+		p, _ := newMLKEMProvider(t, true)
+		other, err := mlkem.GenerateKey1024()
+		require.NoError(t, err)
+		_, results, err := p.verifyRewrapRequests(t.Context(), mlkemRewrapRequest(t, other.EncapsulationKey(), "mlkem1"))
+		require.Error(t, err)
+		require.Error(t, results["kao"].Error)
+	})
+}
+
+func TestPublicKeyMLKEM(t *testing.T) {
+	req := &connect.Request[kaspb.PublicKeyRequest]{Msg: &kaspb.PublicKeyRequest{Algorithm: security.AlgorithmMLKEM1024}}
+
+	t.Run("enabled", func(t *testing.T) {
+		p, _ := newMLKEMProvider(t, true)
+		res, err := p.PublicKey(t.Context(), req)
+		require.NoError(t, err)
+		assert.Equal(t, "mlkem1", res.Msg.GetKid())
+		block, _ := pem.Decode([]byte(res.Msg.GetPublicKey()))
+		require.NotNil(t, block)
+		assert.Equal(t, "PUBLIC KEY", block.Type)
+
+		legacy, err := p.LegacyPublicKey(t.Context(), &connect.Request[kaspb.LegacyPublicKeyRequest]{
+			Msg: &kaspb.LegacyPublicKeyRequest{Algorithm: security.AlgorithmMLKEM1024},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, res.Msg.GetPublicKey(), legacy.Msg.GetValue())
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		p, _ := newMLKEMProvider(t, false)
+		_, err := p.PublicKey(t.Context(), req)
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeNotFound, connect.CodeOf(err))
+	})
+}
