@@ -480,6 +480,55 @@ Environment Variable: `OPENTDF_SERVICES_KAS_KEYRING='[{"kid":"k1","alg":"rsa:204
 
 A program that starts the platform can add checks that the KAS runs on every rewrap request after the caller is authenticated and before any key is unwrapped, so before any KMS call: for example exfiltration volume, fraud signals or per-caller rate limits. A check implements `access.RewrapCheck` and is passed with `server.WithKASRewrapChecks(...)`. It sees the caller's `sub` and client id, the client public key, the policies and key access objects asked for, their counts, the peer address and the request headers. Checks run in order and the first refusal stops the request: `access.RefuseRewrap(reason)` answers `permission denied` ("forbidden", the reason is only logged), a `*connect.Error` is returned as it is (for example `resource exhausted` for a rate limit), and any other error fails the request closed with an internal error. No check is registered by default.
 
+The diagram shows where the checks run in a rewrap request:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant A as Auth interceptor
+    participant K as KAS Rewrap
+    participant R as Rewrap checks
+    participant T as tdf3Rewrap
+    participant D as KeyDelegator (KMS)
+    participant P as Authorization (PDP)
+
+    C->>A: Rewrap(signed request token, access token)
+    A->>A: Verify access token and DPoP
+    A->>K: Authenticated request
+    K->>K: extractSRTBody (verify SRT signature)
+    K->>K: getEntityInfo (sub, client id)
+    opt One or more checks registered
+        K->>R: runRewrapChecks(RewrapCheckRequest)
+        loop Each check, in order
+            R->>R: CheckRewrap(ctx, req)
+        end
+        alt A check refuses or fails
+            R-->>K: RefuseRewrap / connect.Error / other error
+            K-->>C: permission denied / that error / internal (fail closed)
+        else Every check passes
+            R-->>K: nil
+        end
+    end
+    K->>T: tdf3Rewrap(requests, client public key, entity)
+    T->>T: Count mlkem-wrapped KAOs
+    alt More than max_mlkem_kaos_per_request
+        T-->>C: invalid argument (no KMS call made)
+    else Within the cap
+        loop Each key access object
+            T->>D: Decrypt(kid, wrapped key)
+            Note over D: ML-KEM keys: one billed KMS Decapsulate each
+            D-->>T: DEK
+            T->>T: Verify policy binding
+        end
+        T->>P: canAccess(entity, policies)
+        P-->>T: Permit or deny per policy
+        T->>T: Rewrap permitted DEKs to client public key
+        T-->>K: Results per policy and KAO
+        K-->>C: RewrapResponse
+    end
+```
+
 Example:
 
 ```yaml
