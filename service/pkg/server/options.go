@@ -5,6 +5,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/casbin/casbin/v2/persist"
+	"github.com/opentdf/platform/service/kas/access"
 	"github.com/opentdf/platform/service/pkg/authz"
 	"github.com/opentdf/platform/service/pkg/config"
 	"github.com/opentdf/platform/service/pkg/serviceregistry"
@@ -30,6 +31,8 @@ type StartConfig struct {
 	extraIPCInterceptors     []connect.Interceptor
 
 	trustKeyManagerCtxs []trust.NamedKeyManagerCtxFactory
+
+	kasRewrapChecks []access.RewrapCheck
 
 	authzRoleProvider          authz.RoleProvider
 	authzRoleProviderFactories map[string]authz.RoleProviderFactory
@@ -207,6 +210,18 @@ func WithTrustKeyManagerFactories(factories ...trust.NamedKeyManagerFactory) Sta
 func WithTrustKeyManagerCtxFactories(factories ...trust.NamedKeyManagerCtxFactory) StartOptions {
 	return func(c StartConfig) StartConfig {
 		c.trustKeyManagerCtxs = append(c.trustKeyManagerCtxs, factories...)
+		return c
+	}
+}
+
+// WithKASRewrapChecks adds checks the KAS runs on every rewrap request after
+// the caller is authenticated and before it unwraps any key, in the order
+// given; the first refusal stops the request. Use it for checks such as
+// exfiltration volume, fraud signals or per-caller rate limits. See
+// access.RewrapCheck.
+func WithKASRewrapChecks(checks ...access.RewrapCheck) StartOptions {
+	return func(c StartConfig) StartConfig {
+		c.kasRewrapChecks = append(c.kasRewrapChecks, checks...)
 		return c
 	}
 }

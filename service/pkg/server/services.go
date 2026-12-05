@@ -40,7 +40,7 @@ var (
 
 // getServiceConfigurations returns fresh service configurations each time it's called.
 // This prevents state sharing between test runs by creating new service instances.
-func getServiceConfigurations() []serviceregistry.ServiceConfiguration {
+func getServiceConfigurations(kasOpts ...kas.Option) []serviceregistry.ServiceConfiguration {
 	return []serviceregistry.ServiceConfiguration{
 		// Note: Health service is registered separately via RegisterEssentialServices
 		{
@@ -56,7 +56,7 @@ func getServiceConfigurations() []serviceregistry.ServiceConfiguration {
 		{
 			Name:     ServiceKAS,
 			Modes:    []serviceregistry.ModeName{serviceregistry.ModeALL, serviceregistry.ModeKAS},
-			Services: []serviceregistry.IService{kas.NewRegistration()},
+			Services: []serviceregistry.IService{kas.NewRegistration(kasOpts...)},
 		},
 		{
 			Name:     ServiceWellKnown,

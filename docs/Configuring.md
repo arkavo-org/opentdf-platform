@@ -327,7 +327,10 @@ With `kms_key_id`, the private key never leaves KMS:
   with a retryable `unavailable` error, not a `bad request`.
 - Each rewrap makes one `Decapsulate` call, with a 5 second timeout, by the key ARN that
   `GetPublicKey` returned, so moving an alias later doesn't affect a running KAS.
-- A rewrap request may carry at most 8 `mlkem-wrapped` key access objects.
+- A rewrap request may carry at most `kas.max_mlkem_kaos_per_request` (default 128) `mlkem-wrapped`
+  key access objects, summed across its policies; a request over the cap gets `invalid argument`
+  and makes no KMS call. Decapsulate calls run one after another, so a request at the cap makes
+  that many KMS calls before it answers.
 
 ```yaml
 server:
@@ -467,8 +470,15 @@ Environment Variable: `OPENTDF_SERVICES_KAS_KEYRING='[{"kid":"k1","alg":"rsa:204
 | `preview.mlkem_tdf_enabled` | Whether `mlkem:1024` keys and `mlkem-wrapped` rewraps are enabled. See [ML-KEM-1024 keys](#ml-kem-1024-keys). | `false`  |
 | `root_key`               | Key needed when new key_management functionality is enabled.                    |          |
 | `enforce_dissem`         | Enforce each policy's `dissem` list against the requester's token `sub`, for every caller. See below. | `false`  |
+| `max_mlkem_kaos_per_request` | Most `mlkem-wrapped` key access objects one rewrap request may carry, summed across its policies. `0` means the default; negative stops the server at startup. See below. | `128` |
 
 `enforce_dissem` (environment variable `OPENTDF_SERVICES_KAS_ENFORCE_DISSEM`, which takes effect only when the key is present in the YAML file; the environment value must be `true` or `false`, and anything else stops the server at startup): when `true`, a policy whose `dissem` list is non-empty is released only when the list names the requesting entity's identifier, the verified access token's `sub`, exactly (case-sensitive, no trimming). An empty list, or no list, leaves the decision to ABAC alone, and the ABAC decision is always still required. A requester outside the list gets `forbidden` for every key access object of that policy, like an ABAC denial. When `false` (the default) the KAS keeps upstream's behaviour: `dissem` is logged as not enforced and ignored. Before enabling it, check which identifiers your TDFs put in `dissem`: a TDF that lists something other than its readers' token `sub` (a group name, an email address) becomes unreadable to them.
+
+`max_mlkem_kaos_per_request` (environment variable `OPENTDF_SERVICES_KAS_MAX_MLKEM_KAOS_PER_REQUEST`): each `mlkem-wrapped` key access object can cost a billed KMS `Decapsulate` call, made before the policy binding and access decision are checked, so this bounds what one request can spend. It does not limit how many requests a caller makes; add a rewrap check for that. Clients that split bulk rewraps (OpenTDFKit 6.0.1 sends at most 8 per request) are unaffected; the cap matters for clients that send a whole catalog in one request.
+
+#### Rewrap checks
+
+A program that starts the platform can add checks that the KAS runs on every rewrap request after the caller is authenticated and before any key is unwrapped, so before any KMS call: for example exfiltration volume, fraud signals or per-caller rate limits. A check implements `access.RewrapCheck` and is passed with `server.WithKASRewrapChecks(...)`. It sees the caller's `sub` and client id, the client public key, the policies and key access objects asked for, their counts, the peer address and the request headers. Checks run in order and the first refusal stops the request: `access.RefuseRewrap(reason)` answers `permission denied` ("forbidden", the reason is only logged), a `*connect.Error` is returned as it is (for example `resource exhausted` for a rate limit), and any other error fails the request closed with an internal error. No check is registered by default.
 
 Example:
 

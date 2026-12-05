@@ -6,6 +6,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/lestrrat-go/jwx/v2/jwt"
+	"github.com/opentdf/platform/service/kas/access"
 	"github.com/opentdf/platform/service/pkg/authz"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -164,4 +165,16 @@ func TestWithAuthZRoleProviderFactory(t *testing.T) {
 
 	require.NotNil(t, cfg.authzRoleProviderFactories)
 	require.Contains(t, cfg.authzRoleProviderFactories, "mock")
+}
+
+func TestWithKASRewrapChecks(t *testing.T) {
+	check := func(name string) access.RewrapCheck {
+		return access.RewrapCheckFunc{CheckName: name, Func: func(context.Context, *access.RewrapCheckRequest) error { return nil }}
+	}
+	cfg := WithKASRewrapChecks(check("a"))(StartConfig{})
+	cfg = WithKASRewrapChecks(check("b"), check("c"))(cfg)
+	require.Len(t, cfg.kasRewrapChecks, 3)
+	for i, name := range []string{"a", "b", "c"} {
+		assert.Equal(t, name, cfg.kasRewrapChecks[i].Name())
+	}
 }
