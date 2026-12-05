@@ -128,6 +128,12 @@ func TestDecodeKASConfig_MaxMLKEMKAOsPerRequest(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 32, cfg.MaxMLKEMKAOsPerRequest)
 	})
+	t.Run("the environment alone has no effect without the YAML key", func(t *testing.T) {
+		t.Setenv("TEST_SERVICES_KAS_MAX_MLKEM_KAOS_PER_REQUEST", "16")
+		cfg, err := kasConfigFrom(t, "")
+		require.NoError(t, err)
+		assert.Equal(t, 0, cfg.MaxMLKEMKAOsPerRequest)
+	})
 	t.Run("environment overrides the YAML key", func(t *testing.T) {
 		t.Setenv("TEST_SERVICES_KAS_MAX_MLKEM_KAOS_PER_REQUEST", "16")
 		cfg, err := kasConfigFrom(t, "    max_mlkem_kaos_per_request: 32\n")
