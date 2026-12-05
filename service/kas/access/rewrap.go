@@ -624,6 +624,14 @@ func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.Rewrap
 			tdf3Reqs = append(tdf3Reqs, req)
 		}
 	}
+	// Before any key is unwrapped, so before any KMS call.
+	if len(p.RewrapChecks) > 0 {
+		checkReq := newRewrapCheckRequest(entityInfo, body.GetClientPublicKey(), tdf3Reqs, req.Peer().Addr, req.Header())
+		if err := p.runRewrapChecks(ctx, checkReq); err != nil {
+			return nil, err
+		}
+	}
+
 	var results policyKAOResults
 	additionalRewrapContext, err := getAdditionalRewrapContext(req.Header())
 	if err != nil {
@@ -922,10 +930,6 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 	return policy, results, nil
 }
 
-// maxMLKEMKAOsPerRequest caps the mlkem-wrapped KAOs in one rewrap request.
-// A TDF has one KAO per KAS key split, so real requests stay far below it.
-const maxMLKEMKAOsPerRequest = 8
-
 func countMLKEMKAOs(requests []*kaspb.UnsignedRewrapRequest_WithPolicyRequest) int {
 	n := 0
 	for _, req := range requests {
@@ -986,10 +990,14 @@ func (p *Provider) tdf3Rewrap(ctx context.Context, requests []*kaspb.UnsignedRew
 		defer span.End()
 	}
 
-	// Each mlkem-wrapped KAO costs a billed KMS call before the policy binding
-	// and access decision are checked, so cap them per request.
-	if n := countMLKEMKAOs(requests); n > maxMLKEMKAOsPerRequest {
-		p.Logger.WarnContext(ctx, "too many mlkem-wrapped kaos in request", slog.Int("count", n))
+	// Each mlkem-wrapped KAO can cost a billed KMS call before the policy
+	// binding and access decision are checked, so cap them per request.
+	if n, maxN := countMLKEMKAOs(requests), p.maxMLKEMKAOs(); n > maxN {
+		p.Logger.WarnContext(ctx,
+			"too many mlkem-wrapped kaos in request",
+			slog.Int("count", n),
+			slog.Int("max", maxN),
+		)
 		return "", nil, err400("too many mlkem-wrapped key access objects")
 	}
 

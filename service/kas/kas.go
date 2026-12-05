@@ -33,8 +33,22 @@ func OnConfigUpdate(p *access.Provider) serviceregistry.OnConfigUpdateHook {
 	}
 }
 
-func NewRegistration() *serviceregistry.Service[kasconnect.AccessServiceHandler] {
+// Option configures the KAS at registration.
+type Option func(*access.Provider)
+
+// WithRewrapChecks adds checks the KAS runs on every rewrap request before it
+// unwraps any key, in the order given. See access.RewrapCheck.
+func WithRewrapChecks(checks ...access.RewrapCheck) Option {
+	return func(p *access.Provider) {
+		p.RewrapChecks = append(p.RewrapChecks, checks...)
+	}
+}
+
+func NewRegistration(opts ...Option) *serviceregistry.Service[kasconnect.AccessServiceHandler] {
 	p := new(access.Provider)
+	for _, opt := range opts {
+		opt(p)
+	}
 	onConfigUpdate := OnConfigUpdate(p)
 	return &serviceregistry.Service[kasconnect.AccessServiceHandler]{
 		ServiceOptions: serviceregistry.ServiceOptions[kasconnect.AccessServiceHandler]{

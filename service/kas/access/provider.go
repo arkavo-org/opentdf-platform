@@ -34,6 +34,10 @@ type Provider struct {
 	KASConfig
 	securityConfig *config.SecurityConfig
 	trace.Tracer
+
+	// RewrapChecks run on every rewrap request before any key is unwrapped,
+	// in order; see RewrapCheck. Set them at registration, not per request.
+	RewrapChecks []RewrapCheck
 }
 
 type KASConfig struct {
@@ -61,21 +65,38 @@ type KASConfig struct {
 	// Off (the default) keeps upstream's behaviour: dissem is logged as not
 	// enforced and only the ABAC decision counts.
 	EnforceDissem bool `mapstructure:"enforce_dissem" json:"enforce_dissem"`
+
+	// MaxMLKEMKAOsPerRequest caps the mlkem-wrapped key access objects in one
+	// rewrap request, summed across its policies. Each one can cost a billed
+	// KMS call before the policy binding and access decision are checked, so
+	// the cap bounds what one request can spend. 0 means
+	// DefaultMaxMLKEMKAOsPerRequest; a negative value is a config error.
+	MaxMLKEMKAOsPerRequest int `mapstructure:"max_mlkem_kaos_per_request" json:"max_mlkem_kaos_per_request"`
 }
 
 // DecodeKASConfig reads services.kas. A string "true"/"false" (what an
-// environment override supplies) decodes into a bool; any other string for a
-// bool field is an error, so a bad value stops the server at startup.
+// environment override supplies) decodes into a bool, and a decimal string
+// into an int; any other string for those fields is an error, so a bad value
+// stops the server at startup.
 func DecodeKASConfig(in config.ServiceConfig) (KASConfig, error) {
 	var cfg KASConfig
 	dec, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
-		DecodeHook: mapstructure.StringToBoolHookFunc(),
-		Result:     &cfg,
+		DecodeHook: mapstructure.ComposeDecodeHookFunc(
+			mapstructure.StringToBoolHookFunc(),
+			mapstructure.StringToIntHookFunc(),
+		),
+		Result: &cfg,
 	})
 	if err != nil {
 		return cfg, err
 	}
-	return cfg, dec.Decode(in)
+	if err := dec.Decode(in); err != nil {
+		return cfg, err
+	}
+	if cfg.MaxMLKEMKAOsPerRequest < 0 {
+		return cfg, fmt.Errorf("%w: max_mlkem_kaos_per_request must not be negative, got %d", ErrConfig, cfg.MaxMLKEMKAOsPerRequest)
+	}
+	return cfg, nil
 }
 
 type Preview struct {

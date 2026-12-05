@@ -19,6 +19,7 @@ import (
 	"github.com/opentdf/platform/sdk/httputil"
 	"github.com/opentdf/platform/service/internal/auth"
 	"github.com/opentdf/platform/service/internal/server"
+	"github.com/opentdf/platform/service/kas"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/pkg/cache"
 	"github.com/opentdf/platform/service/pkg/config"
@@ -213,7 +214,7 @@ func Start(f ...StartOptions) error {
 	logger.Debug("registering services")
 
 	var registeredServices []string
-	registeredServices, err = svcRegistry.RegisterServicesFromConfiguration(cfg.Mode, getServiceConfigurations())
+	registeredServices, err = svcRegistry.RegisterServicesFromConfiguration(cfg.Mode, getServiceConfigurations(kas.WithRewrapChecks(startConfig.kasRewrapChecks...)))
 	if err != nil {
 		logger.Error("could not register core services", slog.String("error", err.Error()))
 		return fmt.Errorf("could not register core services: %w", err)

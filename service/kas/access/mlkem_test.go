@@ -267,21 +267,44 @@ func TestPublicKeyMLKEM(t *testing.T) {
 }
 
 func TestTDF3RewrapCapsMLKEMKAOs(t *testing.T) {
-	p, dk := newMLKEMProvider(t, true)
-	req := mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1")
-	kao := req.GetKeyAccessObjects()[0]
-	req.KeyAccessObjects = nil
-	for i := range maxMLKEMKAOsPerRequest + 1 {
-		req.KeyAccessObjects = append(req.KeyAccessObjects, &kaspb.UnsignedRewrapRequest_WithKeyAccessObject{
-			KeyAccessObjectId: fmt.Sprintf("kao%d", i),
-			KeyAccessObject:   kao.GetKeyAccessObject(),
+	withKAOs := func(req *kaspb.UnsignedRewrapRequest_WithPolicyRequest, n int) *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+		kao := req.GetKeyAccessObjects()[0]
+		out := &kaspb.UnsignedRewrapRequest_WithPolicyRequest{Policy: req.GetPolicy()}
+		for i := range n {
+			out.KeyAccessObjects = append(out.KeyAccessObjects, &kaspb.UnsignedRewrapRequest_WithKeyAccessObject{
+				KeyAccessObjectId: fmt.Sprintf("kao%d", i),
+				KeyAccessObject:   kao.GetKeyAccessObject(),
+			})
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name       string
+		configured int
+		want       int
+	}{
+		{"default", 0, DefaultMaxMLKEMKAOsPerRequest},
+		{"configured", 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, dk := newMLKEMProvider(t, true)
+			p.MaxMLKEMKAOsPerRequest = tc.configured
+			assert.Equal(t, tc.want, p.maxMLKEMKAOs())
+			req := mlkemRewrapRequest(t, dk.EncapsulationKey(), "mlkem1")
+
+			_, _, err := p.tdf3Rewrap(t.Context(), []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{withKAOs(req, tc.want+1)}, "", nil, &AdditionalRewrapContext{})
+			require.ErrorContains(t, err, "too many mlkem-wrapped")
+			assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+
+			// The count is summed across policies.
+			half := tc.want/2 + 1
+			_, _, err = p.tdf3Rewrap(t.Context(), []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{withKAOs(req, half), withKAOs(req, half)}, "", nil, &AdditionalRewrapContext{})
+			require.ErrorContains(t, err, "too many mlkem-wrapped")
+
+			assert.Equal(t, tc.want, countMLKEMKAOs([]*kaspb.UnsignedRewrapRequest_WithPolicyRequest{withKAOs(req, tc.want)}))
 		})
 	}
-	_, _, err := p.tdf3Rewrap(t.Context(), []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{req}, "", nil, &AdditionalRewrapContext{})
-	require.ErrorContains(t, err, "too many mlkem-wrapped")
-
-	req.KeyAccessObjects = req.GetKeyAccessObjects()[:maxMLKEMKAOsPerRequest]
-	assert.Equal(t, maxMLKEMKAOsPerRequest, countMLKEMKAOs([]*kaspb.UnsignedRewrapRequest_WithPolicyRequest{req}))
 }
 
 func TestUpgradeMapToKeyringMLKEM(t *testing.T) {
