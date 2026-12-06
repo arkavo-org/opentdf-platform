@@ -32,6 +32,9 @@ var sourceFactories = map[string]func(SourceConfig) (source.Source, error){
 		}
 		return newTokenClaimsSource(claim, sc.Grants), nil
 	},
+	typePurchase: func(SourceConfig) (source.Source, error) {
+		return newPurchaseSource(purchaseDefinition), nil
+	},
 }
 
 // Register builds the composite resolver from the service config: it decodes

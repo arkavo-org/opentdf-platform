@@ -734,6 +734,19 @@ Complete configs: [`examples/config/opentdf-patreon-prod.yaml`](../examples/conf
         pep_assertable: true
 ```
 
+**Sold content (purchase).** Content a viewer buys time-limited access to, outside Patreon, is sealed to `https://arkavo.net/attr/purchase/value/<creator account id>` (opentdf-platform#78), the creator's bare lowercase account UUID. The policy declares `purchase` with no values, as for `creator`. A `purchase` source owning it grants a person their own value, built from the token's `arkavo_account_id` when that is a canonical UUID: the own-account rule, by which a creator opens and publishes what they sell. Its `grants` must be exactly the `purchase` definition, its `actions` only `read` and `publish`, its `subjects` only `person`, and it reads no options; agents, devices and subjects with no trust get nothing. While `constraints.publishing_status` is set and arks does not answer that the creator is not suspended, the own value loses `publish` and keeps `read`, as `arkavo-creator` values are dropped. A buyer's value is not granted by this source yet.
+
+```yaml
+      - id: purchase
+        type: purchase
+        issuer: https://identity.arkavo.net
+        grants:
+          - https://arkavo.net/attr/purchase
+        actions: [read, publish]
+        subjects: [person]
+        pep_assertable: true
+```
+
 **Converting a `patreon` or `arkavo` mode config.** Those modes are gone: `mode: patreon` or `mode: arkavo`, in any case, is a startup error. So is any of their top-level keys below, with or without `sources`, and an `evidence` or `constraints` block without `sources` (it would otherwise start Keycloak). `cache_expiration` stays where it is.
 
 | Old top-level key | In the composite |
