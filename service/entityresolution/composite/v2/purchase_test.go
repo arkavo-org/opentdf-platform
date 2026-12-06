@@ -102,7 +102,7 @@ func TestPurchase_TokenEvidence(t *testing.T) {
 }
 
 func TestPurchase_PEPChain(t *testing.T) {
-	svc := newTestService(t, pepConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{purchaseConfigured()}, nil)
+	svc := newTestService(t, pepConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{pepIdentityCoreSource(), purchaseConfigured()}, nil)
 	reps := resolveAs(callerContext(t.Context(), testPEP), t, svc, claimsEntity(t, "catalog-subject", catalogCreatorClaims()))
 	assert.ElementsMatch(t, []string{"read", "publish"}, entitlements(reps[0])[ownPurchaseValue])
 }
@@ -145,15 +145,15 @@ func TestPurchase_NotSuspendedKeepsPublish(t *testing.T) {
 	assert.ElementsMatch(t, []string{"read", "publish"}, ownPurchaseActions(ev))
 }
 
-// Without the arkavo-creator entitlement, the own value's publish still
-// asks arks.
-func TestPurchase_SuspensionCheckedWithoutCreatorEntitlement(t *testing.T) {
+// Without the arkavo-creator publish entitlement the own value carries no
+// publish, so a viewer holds no publishing grant and arks is never asked.
+func TestPurchase_NoCreatorEntitlementNoPublish(t *testing.T) {
 	var calls int
 	svc := newTestService(t, testConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{purchaseConfigured()}, nil)
-	svc.publishing = fakePublishing{err: suspended(), calls: &calls}
+	svc.publishing = fakePublishing{calls: &calls}
 	ev := creatorEvidence(t, svc)
 	assert.Equal(t, []string{"read"}, ownPurchaseActions(ev))
-	assert.Equal(t, 1, calls)
+	assert.Zero(t, calls)
 }
 
 // A read-only purchase grant is not a publishing grant: no call to arks.
@@ -273,7 +273,7 @@ func TestPurchase_BuyerRead(t *testing.T) {
 	assert.Equal(t, wantExp, g.Exp)
 	_, ok = grantOf(ev, unsoldValue)
 	assert.False(t, ok)
-	assert.ElementsMatch(t, []string{"read", "publish"}, ownPurchaseActions(ev), "the own value is unchanged")
+	assert.Equal(t, []string{"read"}, ownPurchaseActions(ev), "the own value is unchanged: no creator entitlement, so no publish")
 	assert.ElementsMatch(t, []string{creatorAccount + "/" + soldCreator, creatorAccount + "/" + unsoldCreator}, lookup.calls)
 }
 
@@ -298,7 +298,7 @@ func TestPurchase_NoResourcesNoLookup(t *testing.T) {
 	lookup := &fakeLookup{}
 	ev := buyerEvidence(t, lookup)
 	assert.Empty(t, lookup.calls)
-	assert.ElementsMatch(t, []string{"read", "publish"}, ownPurchaseActions(ev))
+	assert.Equal(t, []string{"read"}, ownPurchaseActions(ev))
 }
 
 // Identity failing or slow denies the buyer and keeps the own value: the
@@ -312,7 +312,7 @@ func TestPurchase_LookupFailureKeepsOwnValue(t *testing.T) {
 			ev := buyerEvidence(t, lookup, soldValue)
 			_, ok := grantOf(ev, soldValue)
 			assert.False(t, ok)
-			assert.ElementsMatch(t, []string{"read", "publish"}, ownPurchaseActions(ev))
+			assert.Equal(t, []string{"read"}, ownPurchaseActions(ev))
 			assert.Equal(t, source.OutcomeComplete, ev.Outcomes["purchase"])
 		})
 	}
@@ -346,4 +346,37 @@ func TestValidate_PurchaseLookup(t *testing.T) {
 	c.PurchaseLookup = purchasestatus.Config{URL: "https://identity.example.com", ClientID: "c"}
 	require.ErrorContains(t, c.Validate(), "purchase_lookup")
 	assert.NotContains(t, fmt.Sprint(Config{PurchaseLookup: lookup}), "client_secret: s")
+}
+
+// The evidence notes which creators identity said no for and which it could
+// not answer for, so a deny can offer a subscription only on a real no.
+func TestPurchase_Notes(t *testing.T) {
+	overflow := make([]string, 0, maxPurchaseLookups+1)
+	for i := range maxPurchaseLookups + 1 {
+		overflow = append(overflow, fmt.Sprintf("%s/value/00000000-0000-4000-8000-%012d", purchaseDef, i))
+	}
+	for name, tc := range map[string]struct {
+		lookup     *fakeLookup
+		resources  []string
+		refused    []string
+		unanswered []string
+	}{
+		"yes and no": {
+			&fakeLookup{yes: map[string]time.Time{soldCreator: time.Now().Add(time.Hour)}},
+			[]string{soldValue, unsoldValue},
+			[]string{unsoldValue},
+			nil,
+		},
+		"identity down": {&fakeLookup{err: errors.New("identity down")}, []string{unsoldValue}, nil, []string{unsoldValue}},
+		"too slow":      {&fakeLookup{delay: time.Second}, []string{unsoldValue}, nil, []string{unsoldValue}},
+		"past the cap":  {&fakeLookup{}, overflow, overflow[:maxPurchaseLookups], overflow[maxPurchaseLookups:]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := buyerEvidence(t, tc.lookup, tc.resources...)
+			require.NotNil(t, ev.Notes)
+			assert.True(t, ev.Notes.Person)
+			assert.ElementsMatch(t, tc.refused, ev.Notes.Refused)
+			assert.ElementsMatch(t, tc.unanswered, ev.Notes.Unanswered)
+		})
+	}
 }

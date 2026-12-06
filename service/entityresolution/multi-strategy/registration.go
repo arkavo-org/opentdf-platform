@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/opentdf/platform/service/internal/denyreason"
+
 	"connectrpc.com/connect"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/lestrrat-go/jwx/v2/jwt"
@@ -431,6 +433,7 @@ func RepresentationData(result *types.EntityResult) map[string]interface{} {
 	}
 	delete(resultData, chaindevice.PropKey)
 	delete(resultData, chaindevice.TokenClaim)
+	delete(resultData, denyreason.PropKey)
 
 	// Add metadata with "metadata_" prefix
 	for metaKey, metaValue := range result.Metadata {

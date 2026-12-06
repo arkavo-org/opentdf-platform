@@ -736,7 +736,7 @@ Complete configs: [`examples/config/opentdf-patreon-prod.yaml`](../examples/conf
 
 **Catalog publishing.** The catalog node asks the platform whether a creator may `publish` a catalog under its envelope's one attribute (opentdf-platform#78). Two grants make the existing catalogs publishable:
 
-- **Own `creator` value:** an `own-account` source owning `https://arkavo.net/attr/creator` grants a person `creator/value/<arkavo_account_id>` (a canonical UUID, lowercased) with its configured actions, `read` and `publish`. It replaces the `token-claims` source that granted the same value read-only from `arkavo_entitlements`. Its rules are those of the `purchase` source: exactly one definition (never `purchase`), only `read`/`publish`, persons only, no options.
+- **Own `creator` value:** an `own-account` source owning `https://arkavo.net/attr/creator` grants a person `creator/value/<arkavo_account_id>` (a canonical UUID, lowercased) with its configured actions, `read` and `publish`; `publish` only for a subject that also holds `https://patreon.arkavo.com/attr/arkavo-creator/value/publish`, so a viewer holds no publishing grant and `publishing_status` is never asked about one. It replaces the `token-claims` source that granted the same value read-only from `arkavo_entitlements`. Its rules are those of the `purchase` source: exactly one definition (never `purchase`), only `read`/`publish`, persons only, no options.
 - **Campaign value:** with `publish_own_campaign: true` on the `patreon-token` source, a campaign's creator also gets `publish` on `campaign/value/<id>`, when `arkavo_patreon` says `role: creator` with that `campaign_id` **and** the value is in `arkavo_entitlements`. The role alone never grants. The source's `actions` must include `publish`; its tier and member grants stay `read`.
 
 While `constraints.publishing_status` withholds a creator, every grant carrying `publish` loses it and keeps its other actions; `arkavo-creator` values are dropped as before.
@@ -752,7 +752,7 @@ While `constraints.publishing_status` withholds a creator, every grant carrying 
         pep_assertable: true
 ```
 
-**Sold content (purchase).** Content a viewer buys time-limited access to, outside Patreon, is sealed to `https://arkavo.net/attr/purchase/value/<creator account id>` (opentdf-platform#78), the creator's bare lowercase account UUID. The policy declares `purchase` with no values, as for `creator`. A `purchase` source owning it grants a person their own value, built from the token's `arkavo_account_id` when that is a canonical UUID: the own-account rule, by which a creator opens and publishes what they sell. Its `grants` must be exactly the `purchase` definition, its `actions` only `read` and `publish`, its `subjects` only `person`, and it reads no options; agents, devices and subjects with no trust get nothing. While `constraints.publishing_status` is set and arks does not answer that the creator is not suspended, the own value loses `publish` and keeps `read`, as `arkavo-creator` values are dropped. With `purchase_lookup` set, the source also grants **buyers** `read` (never `publish`) on each other value of `purchase` among the decision's requested resources, when identity answers `GET /accounts/<buyer>/purchases/<creator>` with 200 `{"expires_at": <unix seconds>}`. A 404 or any failure grants nothing; only a yes is cached, for at most `cache_ttl` (default and maximum 5 s) and never past `expires_at`, and the grant itself expires then too, so a refund or expiry takes effect within about 5 s, sealed evidence included. At most 16 creators are looked up per decision, under the source deadline less 25 ms, so a slow identity denies the buyer but keeps the creator's own value. Only the token route carries resources, so `GetEntitlements` lists no bought values. The client must be on identity's `ENTITY_CLIENT_IDS` or `ADMIN_CLIENT_IDS`.
+**Sold content (purchase).** Content a viewer buys time-limited access to, outside Patreon, is sealed to `https://arkavo.net/attr/purchase/value/<creator account id>` (opentdf-platform#78), the creator's bare lowercase account UUID. The policy declares `purchase` with no values, as for `creator`. A `purchase` source owning it grants a person their own value, built from the token's `arkavo_account_id` when that is a canonical UUID: the own-account rule, by which a creator opens and publishes what they sell. As for `own-account`, `publish` is granted only alongside `arkavo-creator/value/publish`. Its `grants` must be exactly the `purchase` definition, its `actions` only `read` and `publish`, its `subjects` only `person`, and it reads no options; agents, devices and subjects with no trust get nothing. While `constraints.publishing_status` is set and arks does not answer that the creator is not suspended, the own value loses `publish` and keeps `read`, as `arkavo-creator` values are dropped. With `purchase_lookup` set, the source also grants **buyers** `read` (never `publish`) on each other value of `purchase` among the decision's requested resources, when identity answers `GET /accounts/<buyer>/purchases/<creator>` with 200 `{"expires_at": <unix seconds>}`. A 404 or any failure grants nothing; only a yes is cached, for at most `cache_ttl` (default and maximum 5 s) and never past `expires_at`, and the grant itself expires then too, so a refund or expiry takes effect within about 5 s, sealed evidence included. At most 16 creators are looked up per decision, under the source deadline less 25 ms, so a slow identity denies the buyer but keeps the creator's own value. `GetDecision` passes its resources to the ERS on the token route and, in this fork, on the entity-chain route too (`ResolveEntitiesRequest.resources`), so the catalog node's claims chain and the KAS's token decide a buyer alike; `GetEntitlements` carries none, so it lists no bought values. The client must be on identity's `ENTITY_CLIENT_IDS` or `ADMIN_CLIENT_IDS`.
 
 ```yaml
       - id: purchase
@@ -1006,3 +1006,19 @@ cache:
   ristretto:
     max_cost: 1gb              # Maximum cost (i.e. 1mb, 1gb) for the cache (default: 1gb)
 ```
+
+### Deny reasons (Arkavo fork)
+
+`GetDecision` and `GetDecisionMultiResource` set `deny_reason` on a denied `ResourceDecision` when the action is `read` and the subject is a trusted person some composite source admitted; it is empty on a permit and for anyone else. The first that applies, in order:
+
+| Reason | When |
+|---|---|
+| `unavailable` | A source could not answer for an unmet value: it failed, timed out, or (purchase) the lookup failed, timed out or was past the 16-creator cap. Retry; never offer to subscribe. |
+| `denied` | Every value was held yet the decision denied (a rule or obligation), the unmet values span more than one attribute, or nothing below applies (an unknown attribute, a takedown, `purchase` while `purchase_lookup` is unset). |
+| `device` | The person held the unmet value but the device rules dropped it. |
+| `owner_only` | The unmet value is another account's `creator` value. |
+| `patreon_membership` | The unmet values are Patreon `campaign` / `campaign-tier` values. |
+| `subscription_available` | The only unmet value is `purchase/value/<C>` and identity answered 404 for this person and C. |
+
+The composite records what its sources refused and could not answer under the reserved representation property `arkavo_reason_notes` (sealed with the evidence; other resolvers strip it). A reason never changes a decision.
+

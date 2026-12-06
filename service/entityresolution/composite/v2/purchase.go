@@ -2,6 +2,7 @@ package composite
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/opentdf/platform/service/entityresolution/source"
+	"github.com/opentdf/platform/service/internal/purchasestatus"
 )
 
 // purchaseDefinition is the attribute sold content is sealed to: one value
@@ -60,18 +62,23 @@ func newPurchaseSource(definition string, lookup purchaseLookup) source.Source {
 // resolver gives it the source's configured ones, and, for each other value
 // of the definition among the requested resources, read until the lookup's
 // answer lapses. A failed or slow lookup grants nothing for that creator and
-// never fails the source.
+// never fails the source. Identity's no is reported Refused and anything else
+// that is not a yes Unanswered, so a deny can say which (denyreason).
 func (s *purchaseSource) Resolve(ctx context.Context, subject source.Subject, q source.Query) (source.Resolution, error) {
 	if subject.Kind != source.KindPerson || subject.Trust == source.TrustNone ||
 		!accountIDPattern.MatchString(subject.AccountID) {
 		return source.Resolution{Outcome: source.OutcomeNotApplicable}, nil
 	}
 	own := strings.ToLower(subject.AccountID)
-	grants := []source.Grant{{FQN: s.valueFQN(own)}}
+	res := source.Resolution{Grants: []source.Grant{{FQN: s.valueFQN(own)}}, Outcome: source.OutcomeComplete}
 	if s.lookup != nil {
-		grants = append(grants, s.bought(ctx, own, s.creators(own, q.Resources))...)
+		creators, overflow := s.creators(own, q.Resources)
+		s.bought(ctx, own, creators, &res)
+		for _, c := range overflow {
+			res.Unanswered = append(res.Unanswered, s.valueFQN(c))
+		}
 	}
-	return source.Resolution{Grants: grants, Outcome: source.OutcomeComplete}, nil
+	return res, nil
 }
 
 func (s *purchaseSource) valueFQN(account string) string {
@@ -79,29 +86,33 @@ func (s *purchaseSource) valueFQN(account string) string {
 }
 
 // creators returns the distinct creator account IDs of the requested values
-// of the definition, other than own, at most maxPurchaseLookups of them.
-// requestedFQNs has lowercased them.
-func (s *purchaseSource) creators(own string, resources []string) []string {
-	var out []string
+// of the definition, other than own, at most maxPurchaseLookups of them, and
+// those past the cap, which are not looked up. requestedFQNs has lowercased
+// them.
+func (s *purchaseSource) creators(own string, resources []string) ([]string, []string) {
+	var out, overflow []string
 	for _, raw := range resources {
 		fqn, ok := source.ParseFQN(raw)
 		if !ok || fqn.DefinitionFQN() != s.definition || fqn.Value == own ||
-			!accountIDPattern.MatchString(fqn.Value) || slices.Contains(out, fqn.Value) {
+			!accountIDPattern.MatchString(fqn.Value) || slices.Contains(out, fqn.Value) ||
+			slices.Contains(overflow, fqn.Value) {
 			continue
 		}
 		if len(out) == maxPurchaseLookups {
-			break
+			overflow = append(overflow, fqn.Value)
+			continue
 		}
 		out = append(out, fqn.Value)
 	}
-	return out
+	return out, overflow
 }
 
 // bought looks every creator up at once, under the caller's deadline less
-// lookupMargin, and returns a read grant for each yes.
-func (s *purchaseSource) bought(ctx context.Context, buyer string, creators []string) []source.Grant {
+// lookupMargin, and adds to res a read grant for each yes, each no to
+// Refused and every other answer, or none by the deadline, to Unanswered.
+func (s *purchaseSource) bought(ctx context.Context, buyer string, creators []string, res *source.Resolution) {
 	if len(creators) == 0 {
-		return nil
+		return
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		var cancel context.CancelFunc
@@ -109,13 +120,11 @@ func (s *purchaseSource) bought(ctx context.Context, buyer string, creators []st
 		defer cancel()
 	}
 	untils := make([]time.Time, len(creators))
+	errs := make([]error, len(creators))
 	var wg sync.WaitGroup
 	for i, creator := range creators {
 		wg.Go(func() {
-			until, err := s.lookup.Lookup(ctx, buyer, creator)
-			if err == nil {
-				untils[i] = until
-			}
+			untils[i], errs[i] = s.lookup.Lookup(ctx, buyer, creator)
 		})
 	}
 	// Answers that arrive after the deadline are not waited for.
@@ -124,13 +133,20 @@ func (s *purchaseSource) bought(ctx context.Context, buyer string, creators []st
 	select {
 	case <-done:
 	case <-ctx.Done():
-		return nil
+		for _, creator := range creators {
+			res.Unanswered = append(res.Unanswered, s.valueFQN(creator))
+		}
+		return
 	}
-	var grants []source.Grant
 	for i, creator := range creators {
-		if !untils[i].IsZero() {
-			grants = append(grants, source.Grant{FQN: s.valueFQN(creator), Actions: []string{defaultAction}, ExpiresAt: untils[i]})
+		fqn := s.valueFQN(creator)
+		switch {
+		case errs[i] == nil && !untils[i].IsZero():
+			res.Grants = append(res.Grants, source.Grant{FQN: fqn, Actions: []string{defaultAction}, ExpiresAt: untils[i]})
+		case errors.Is(errs[i], purchasestatus.ErrNoPurchase):
+			res.Refused = append(res.Refused, fqn)
+		default:
+			res.Unanswered = append(res.Unanswered, fqn)
 		}
 	}
-	return grants
 }

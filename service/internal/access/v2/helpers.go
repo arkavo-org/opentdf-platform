@@ -382,6 +382,11 @@ func applyObligationsAndConsolidate(
 				Passed:               resourceDecisionAllEntitiesSoFar.Passed && currentResourceDecision.Passed,
 				ObligationsSatisfied: resourceDecisionAllEntitiesSoFar.ObligationsSatisfied && currentResourceDecision.ObligationsSatisfied,
 			}
+			// The first entity representation that denies says why.
+			finalDecision.DenyReason = currentResourceDecision.DenyReason
+			if !resourceDecisionAllEntitiesSoFar.Passed {
+				finalDecision.DenyReason = resourceDecisionAllEntitiesSoFar.DenyReason
+			}
 
 			// Keep obligations if entitled, clear if not
 			if finalDecision.Entitled {

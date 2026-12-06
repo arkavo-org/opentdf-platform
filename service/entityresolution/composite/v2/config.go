@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opentdf/platform/service/internal/denyreason"
+
 	"github.com/go-viper/mapstructure/v2"
 	patreon "github.com/opentdf/platform/service/entityresolution/patreon/v2"
 	"github.com/opentdf/platform/service/entityresolution/source"
@@ -302,6 +304,9 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 		if key := sc.PropertiesKey; key != "" {
 			if key == chaindevice.PropKey || key == chaindevice.TokenClaim {
 				return fmt.Errorf("source %q: properties_key %q is reserved for chain devices", sc.ID, key)
+			}
+			if key == denyreason.PropKey {
+				return fmt.Errorf("source %q: properties_key %q is reserved for deny reasons", sc.ID, key)
 			}
 			if other, taken := propsOwners[key]; taken {
 				return fmt.Errorf("properties_key %q is set by sources %q and %q: one source owns a properties key", key, other, sc.ID)

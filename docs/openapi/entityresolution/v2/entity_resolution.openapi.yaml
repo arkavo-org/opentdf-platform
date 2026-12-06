@@ -299,6 +299,16 @@ components:
             $ref: '#/components/schemas/entity.Entity'
           title: entities
           minItems: 1
+        resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/authorization.v2.Resource'
+          title: resources
+          description: |-
+            Arkavo fork: the resources of the decision, as on
+             CreateEntityChainsFromTokensRequest, so an entity chain resolves against
+             them too (opentdf-platform#78). A high field number keeps clear of
+             upstream's.
       title: ResolveEntitiesRequest
       required:
         - entities

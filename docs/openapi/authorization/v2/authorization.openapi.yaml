@@ -552,6 +552,14 @@ components:
           description: |-
             obligations (fully qualified values) the PEP is required to fulfill on the given resource
              i.e. https://<namespace>/obl/<definition name>/value/<value>
+        denyReason:
+          type: string
+          title: deny_reason
+          description: |-
+            Arkavo fork: why a deny was decided, for a read by a person; empty on a
+             permit and otherwise. One of unavailable, denied, device, owner_only,
+             patreon_membership, subscription_available (opentdf-platform#78). A
+             high field number keeps clear of upstream's.
       title: ResourceDecision
       additionalProperties: false
     common.Metadata:

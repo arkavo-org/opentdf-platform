@@ -5645,6 +5645,16 @@ down the hierarchical values instead of returning solely the value that is direc
 i.e. https://&lt;namespace&gt;/obl/&lt;definition name&gt;/value/&lt;value&gt; </p></td>
                 </tr>
               
+                <tr>
+                  <td>deny_reason</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>Arkavo fork: why a deny was decided, for a read by a person; empty on a
+permit and otherwise. One of unavailable, denied, device, owner_only,
+patreon_membership, subscription_available (opentdf-platform#78). A
+high field number keeps clear of upstream&#39;s. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -6131,6 +6141,16 @@ i.e. https://&lt;namespace&gt;/obl/&lt;definition name&gt;/value/&lt;value&gt; <
                   <td><a href="#entity.Entity">entity.Entity</a></td>
                   <td>repeated</td>
                   <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>resources</td>
+                  <td><a href="#authorization.v2.Resource">authorization.v2.Resource</a></td>
+                  <td>repeated</td>
+                  <td><p>Arkavo fork: the resources of the decision, as on
+CreateEntityChainsFromTokensRequest, so an entity chain resolves against
+them too (opentdf-platform#78). A high field number keeps clear of
+upstream&#39;s. </p></td>
                 </tr>
               
             </tbody>

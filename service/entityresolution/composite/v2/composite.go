@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opentdf/platform/service/internal/denyreason"
+
 	"connectrpc.com/connect"
 	authzV2 "github.com/opentdf/platform/protocol/go/authorization/v2"
 	"github.com/opentdf/platform/protocol/go/entity"
@@ -189,8 +191,10 @@ func (s *Service) ResolveEntities(
 		return nil, connect.NewError(connect.CodeInvalidArgument,
 			fmt.Errorf("composite: entity %q carries %s but is not an environment entity", id, chaindevice.TokenClaim))
 	}
-	// The request names no resources, so sources answer subject-wide.
-	q := source.Query{Action: defaultAction}
+	// The resources the PDP is deciding, when it passed them (Arkavo fork
+	// field), let a PEP's claims chain resolve as a token does: the purchase
+	// source looks buyers up for them. Sealed evidence ignores them.
+	q := source.Query{Action: defaultAction, Resources: requestedFQNs(req.Msg.GetResources())}
 	entries := make([]resolvedEntry, 0, len(req.Msg.GetEntities()))
 	for i, e := range req.Msg.GetEntities() {
 		id := ids[i]
@@ -479,11 +483,18 @@ func (s *Service) resolveSubject(ctx context.Context, subj source.Subject, q sou
 	runs := s.runSources(ctx, subj, q)
 	now := s.now()
 	merged := map[string]*sealedGrant{}
+	// A reason is given to a trusted person some source admitted: a chain
+	// whose issuer no source trusts is told nothing.
+	notes := &denyreason.Notes{}
+	person := subj.Kind == source.KindPerson && subj.Trust != source.TrustNone
 	// Configured order, not completion order: the first source to grant an
 	// FQN is its provenance.
 	for i, cs := range s.sources {
 		run := runs[i]
 		ev.Outcomes[cs.id] = run.outcome
+		if run.outcome != source.OutcomeNotApplicable {
+			notes.Person = person
+		}
 		if run.err != nil {
 			s.logger.WarnContext(
 				ctx, "composite: source unavailable; it contributes nothing",
@@ -491,9 +502,15 @@ func (s *Service) resolveSubject(ctx context.Context, subj source.Subject, q sou
 				slog.Any("error", run.err),
 			)
 		}
+		if run.outcome == source.OutcomeUnavailable {
+			// It could not answer for any requested value it grants.
+			notes.Unanswered = append(notes.Unanswered, cs.cap.requested(q.Resources)...)
+		}
 		if run.outcome != source.OutcomeComplete {
 			continue
 		}
+		notes.Refused = append(notes.Refused, run.res.Refused...)
+		notes.Unanswered = append(notes.Unanswered, run.res.Unanswered...)
 		s.mergeGrants(ctx, merged, cs, run.res.Grants, now, exp)
 		if cs.propsKey != "" && len(run.res.Properties) > 0 {
 			if ev.Props == nil {
@@ -502,7 +519,11 @@ func (s *Service) resolveSubject(ctx context.Context, subj source.Subject, q sou
 			ev.Props[cs.propsKey] = safeProperties(run.res.Properties)
 		}
 	}
+	s.requireCreatorForOwnPublish(merged)
 	ev.Grants = s.withholdSuspendedPublishing(ctx, subj, sortedGrants(merged))
+	if notes.Person {
+		ev.Notes = notes
+	}
 	return ev
 }
 
@@ -643,13 +664,16 @@ func representation(id string, ev evidence, device *chaindevice.Device) (*entity
 	}
 	props := make(map[string]any, len(ev.Props)+1)
 	for key, p := range ev.Props {
-		if key == chaindevice.PropKey {
+		if key == chaindevice.PropKey || key == denyreason.PropKey {
 			continue
 		}
 		props[key] = p
 	}
 	if device != nil {
 		props[chaindevice.PropKey] = device.Props()
+	}
+	if ev.Notes != nil {
+		props[denyreason.PropKey] = ev.Notes.Props()
 	}
 	if len(props) == 0 {
 		return rep, nil

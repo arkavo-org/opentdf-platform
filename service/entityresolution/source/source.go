@@ -70,6 +70,10 @@ type Resolution struct {
 	Grants     []Grant
 	Properties map[string]any
 	Outcome    Outcome
+	// Refused are value FQNs the source was asked about and answered no for
+	// (a purchase identity has no record of); Unanswered, those it could not
+	// answer for. Neither grants anything: they only explain a deny.
+	Refused, Unanswered []string
 }
 
 // Source resolves one slice of a subject's entitlements.

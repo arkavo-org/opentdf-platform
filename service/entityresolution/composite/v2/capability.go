@@ -20,6 +20,9 @@ type capability struct {
 	actions       []string
 	subjects      map[source.Kind]bool
 	pepAssertable bool
+	// ownValue: the source grants every person their own value (purchase,
+	// own-account), so its publish needs the creator entitlement too.
+	ownValue bool
 }
 
 func newCapability(sc SourceConfig) capability {
@@ -29,6 +32,7 @@ func newCapability(sc SourceConfig) capability {
 		actions:       sc.Actions,
 		subjects:      map[source.Kind]bool{},
 		pepAssertable: sc.PEPAssertable,
+		ownValue:      sc.Type == typePurchase || sc.Type == typeOwnAccount,
 	}
 	for _, g := range sc.Grants {
 		if def, ok := definitionKey(g); ok {
@@ -81,4 +85,17 @@ func (c capability) allows(g source.Grant) bool {
 		}
 	}
 	return true
+}
+
+// requested returns the requested value FQNs under c's definitions, for a
+// source that could not answer for them.
+func (c capability) requested(resources []string) []string {
+	var out []string
+	for _, raw := range resources {
+		fqn, ok := source.ParseFQN(raw)
+		if ok && c.definitions[fqn.DefinitionFQN()] {
+			out = append(out, fqn.String())
+		}
+	}
+	return out
 }
