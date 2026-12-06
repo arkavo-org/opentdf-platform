@@ -116,6 +116,21 @@ attributes:
       - id: kas-arkavo
     values: []
 
+  # purchase seals what a creator sells (opentdf-platform#78): content a
+  # viewer buys time-limited access to, outside Patreon. Values are DYNAMIC,
+  # one per creator: purchase/value/<creator account id>, the bare lowercase
+  # UUID. The composite ERS's purchase source grants a person their own value
+  # (read, publish), so a creator opens and publishes what they sell; the
+  # publishing_status constraint strips publish from it while arks reports
+  # the creator suspended. Buyers' values are not granted yet. Never combine
+  # it with the campaign or creator attributes on one TDF.
+  - namespace: arkavo.net
+    name: purchase
+    rule: anyOf
+    grants:
+      - id: kas-arkavo
+    values: []
+
 # No subject mappings. Campaign and campaign-tier are granted as direct
 # entitlements from arkavo_entitlements by the composite ERS's patreon source.
 # The status and entitlement mappings, which read the .patreon properties, were

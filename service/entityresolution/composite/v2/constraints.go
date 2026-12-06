@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	arkavo "github.com/opentdf/platform/service/entityresolution/arkavo/v2"
 	"github.com/opentdf/platform/service/entityresolution/source"
@@ -39,17 +40,36 @@ const (
 	publishingWithheldMsg           = "composite: publishing grants withheld"
 )
 
-// withholdSuspendedPublishing drops every grant of publishingDefinition when
-// subj holds one and arks does not answer that its sub is not suspended. Any
-// failure to ask counts as a suspension. Other grants are never touched. Each
-// withholding is logged and audited.
+// publishingGrant reports whether g is one the publishing_status constraint
+// guards: any value of publishingDefinition, or a value of purchaseDefinition
+// carrying publish (a creator publishing what they sell).
+func publishingGrant(g sealedGrant) bool {
+	fqn, ok := source.ParseFQN(g.FQN)
+	if !ok {
+		return false
+	}
+	switch fqn.DefinitionFQN() {
+	case publishingDefinition:
+		return true
+	case purchaseDefinition:
+		return slices.Contains(g.Actions, actionPublish)
+	}
+	return false
+}
+
+// withholdSuspendedPublishing withholds every publishing grant (see
+// publishingGrant) when subj holds one and arks does not answer that its sub
+// is not suspended: a publishingDefinition value is dropped, a purchase value
+// loses publish and keeps its other actions. Any failure to ask counts as a
+// suspension. Other grants are never touched. Each withholding is logged and
+// audited.
 func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.Subject, grants []sealedGrant) []sealedGrant {
 	if s.publishing == nil {
 		return grants
 	}
 	var withheld []string
 	for _, g := range grants {
-		if fqn, ok := source.ParseFQN(g.FQN); ok && fqn.DefinitionFQN() == publishingDefinition {
+		if publishingGrant(g) {
 			withheld = append(withheld, g.FQN)
 		}
 	}
@@ -104,9 +124,18 @@ func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.S
 		WithheldFQNs: withheld,
 	})
 
-	kept := make([]sealedGrant, 0, len(grants)-len(withheld))
+	kept := make([]sealedGrant, 0, len(grants))
 	for _, g := range grants {
-		if fqn, ok := source.ParseFQN(g.FQN); !ok || fqn.DefinitionFQN() != publishingDefinition {
+		if !publishingGrant(g) {
+			kept = append(kept, g)
+			continue
+		}
+		fqn, _ := source.ParseFQN(g.FQN) // publishingGrant has parsed it
+		if fqn.DefinitionFQN() == publishingDefinition {
+			continue
+		}
+		g.Actions = slices.DeleteFunc(slices.Clone(g.Actions), func(a string) bool { return a == actionPublish })
+		if len(g.Actions) > 0 {
 			kept = append(kept, g)
 		}
 	}

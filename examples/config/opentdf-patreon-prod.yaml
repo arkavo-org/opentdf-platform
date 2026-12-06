@@ -111,6 +111,19 @@ services:
           - https://arkavo.net/attr/creator
         pep_assertable: true
 
+      # A creator's own purchase value, purchase/value/<arkavo account id>,
+      # with read and publish: the own-account rule of opentdf-platform#78.
+      # Persons only; publish is withheld while publishing_status finds the
+      # creator suspended. pep_assertable for the catalog node, as above.
+      - id: purchase
+        type: purchase
+        issuer: https://identity.arkavo.net
+        grants:
+          - https://arkavo.net/attr/purchase
+        actions: [read, publish]
+        subjects: [person]
+        pep_assertable: true
+
     # constraints: agent_status is unset, so every agent subject is withheld.
     # Device rules (what a device may do for a person) are not set here: they
     # are the policy file's device_rules section.

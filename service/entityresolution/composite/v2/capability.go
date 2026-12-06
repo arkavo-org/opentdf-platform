@@ -6,7 +6,10 @@ import (
 	"github.com/opentdf/platform/service/entityresolution/source"
 )
 
-const defaultAction = "read"
+const (
+	defaultAction = "read"
+	actionPublish = "publish"
+)
 
 // capability is what a source is allowed to do: serve some kinds of subject,
 // under one issuer, and grant some actions on the attribute definitions it
