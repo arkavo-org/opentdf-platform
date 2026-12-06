@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/opentdf/platform/service/internal/denyreason"
+
 	"github.com/opentdf/platform/lib/identifier"
 	authz "github.com/opentdf/platform/protocol/go/authorization/v2"
 	entityresolutionV2 "github.com/opentdf/platform/protocol/go/entityresolution/v2"
@@ -39,6 +41,9 @@ type ResourceDecision struct {
 	ResourceName                string           `json:"resource_name,omitempty"`
 	DataRuleResults             []DataRuleResult `json:"data_rule_results"`
 	RequiredObligationValueFQNs []string         `json:"required_obligation_value_fqns"`
+	// DenyReason is why a person's read would be denied (denyreason), set for
+	// every resource of such a decision and returned only on a deny.
+	DenyReason string `json:"deny_reason,omitempty"`
 }
 
 // DataRuleResult represents the result of evaluating one rule for an entity.
@@ -555,8 +560,9 @@ func (p *PolicyDecisionPoint) getDecision(
 		}
 	}
 
+	var dropped map[string]string
 	if rules.Narrows(devices) {
-		dropped := narrowGrants(entitledFQNsToActions, rules, devices)
+		dropped = narrowGrants(entitledFQNsToActions, rules, devices)
 		logDroppedGrants(ctx, l.Logger, dropped, len(devices))
 		l.DebugContext(
 			ctx, "narrowed entitlements by the device rules",
@@ -578,6 +584,14 @@ func (p *PolicyDecisionPoint) getDecision(
 
 		if !resourceDecision.Entitled {
 			decision.AllPermitted = false
+		}
+		if action.GetName() == denyreason.ReadAction {
+			resourceDecision.DenyReason = denyreason.Reason(denyreason.Input{
+				Notes:         denyreason.FromProps(entityRepresentation.GetAdditionalProps()),
+				Values:        resource.GetAttributeValues().GetFqns(),
+				Entitled:      entitledTo(entitledFQNsToActions, denyreason.ReadAction),
+				DeviceDropped: dropped,
+			})
 		}
 
 		l.DebugContext(
@@ -623,4 +637,17 @@ func logDroppedGrants(ctx context.Context, l *slog.Logger, dropped map[string]st
 		slog.Any("dropped", dropped),
 		slog.Int("devices_count", devicesCount),
 	)
+}
+
+// entitledTo reports whether grants, keyed by value FQN, hold action on a
+// value.
+func entitledTo(grants map[string][]*policy.Action, action string) func(string) bool {
+	return func(fqn string) bool {
+		for _, a := range grants[strings.ToLower(fqn)] {
+			if strings.EqualFold(a.GetName(), action) {
+				return true
+			}
+		}
+		return false
+	}
 }

@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strconv"
 
+	"github.com/opentdf/platform/service/internal/denyreason"
+
 	"connectrpc.com/connect"
 	"github.com/lestrrat-go/jwx/v2/jwt"
 	"github.com/opentdf/platform/protocol/go/authorization"
@@ -92,6 +94,7 @@ func EntityResolution(_ context.Context,
 		// copy of one, or of a device token, never reaches the PDP.
 		delete(entityStruct.GetFields(), chaindevice.PropKey)
 		delete(entityStruct.GetFields(), chaindevice.TokenClaim)
+		delete(entityStruct.GetFields(), denyreason.PropKey)
 		// make sure the id field is populated
 		originialID := ident.GetId()
 		if originialID == "" {

@@ -172,7 +172,7 @@ func TestResolveChain_PartitionsDevices(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ers := &stubERS{reps: tc.reps(t)}
-			resolved, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(tc.entities(t)...))
+			resolved, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(tc.entities(t)...), nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantSubjects, repIDs(resolved.subjects))
 			assert.Equal(t, tc.wantDevices, resolved.devices)
@@ -186,7 +186,7 @@ func TestResolveChain_PartitionsDevices(t *testing.T) {
 			Category:    entity.Entity_CATEGORY_ENVIRONMENT,
 		}
 		ers := &stubERS{reps: []*entityresolutionV2.EntityRepresentation{repOf(t, "person", nil), repOf(t, "device", bound)}}
-		resolved, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(person(t), client, device(t)))
+		resolved, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(person(t), client, device(t)), nil)
 		require.NoError(t, err)
 		require.Len(t, ers.seen, 1)
 		sent := make([]string, 0, len(ers.seen[0]))
@@ -214,7 +214,7 @@ func TestResolveChain_PartitionsDevices(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				ers := &stubERS{reps: []*entityresolutionV2.EntityRepresentation{repOf(t, "person", nil)}}
-				_, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(entities(t)...))
+				_, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(entities(t)...), nil)
 				require.ErrorContains(t, err, "is used by both a subject and an environment entity")
 				assert.Empty(t, ers.seen, "the ERS is never asked")
 			})
@@ -232,7 +232,7 @@ func TestResolveChain_PartitionsDevices(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				ers := &stubERS{reps: reps(t)}
-				_, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(person(t), device(t)))
+				_, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(person(t), device(t)), nil)
 				require.ErrorContains(t, err, "two entity representations with ID")
 			})
 		}
@@ -241,7 +241,7 @@ func TestResolveChain_PartitionsDevices(t *testing.T) {
 	t.Run("distinct explicit and index-derived IDs resolve", func(t *testing.T) {
 		idless := claimsEntityOf(t, "", entity.Entity_CATEGORY_ENVIRONMENT)
 		ers := &stubERS{reps: []*entityresolutionV2.EntityRepresentation{repOf(t, "person", nil), repOf(t, ent.EntityIDPrefix+"1", bound)}}
-		resolved, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(person(t), idless))
+		resolved, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(person(t), idless), nil)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"person"}, repIDs(resolved.subjects))
 		assert.Equal(t, []chaindevice.Device{bound}, resolved.devices)
@@ -249,14 +249,14 @@ func TestResolveChain_PartitionsDevices(t *testing.T) {
 
 	t.Run("a chain of environment entities only is an error", func(t *testing.T) {
 		ers := &stubERS{}
-		_, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(device(t)))
+		_, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(device(t)), nil)
 		require.ErrorContains(t, err, "no subject entities")
 		assert.Empty(t, ers.seen, "nothing is resolved when nothing could be a subject")
 	})
 
 	t.Run("no subject representation back is an error", func(t *testing.T) {
 		ers := &stubERS{reps: []*entityresolutionV2.EntityRepresentation{repOf(t, "device", bound)}}
-		_, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(person(t), device(t)))
+		_, err := jitWith(ers).resolveEntitiesFromEntityChain(t.Context(), chainOf(person(t), device(t)), nil)
 		require.ErrorContains(t, err, "no subject entity representations")
 	})
 }

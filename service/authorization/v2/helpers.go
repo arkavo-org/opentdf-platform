@@ -42,6 +42,9 @@ func rollupResourceDecisions(
 			EphemeralResourceId: result.ResourceID,
 			RequiredObligations: result.RequiredObligationValueFQNs,
 		}
+		if !result.Passed {
+			resourceDecision.DenyReason = result.DenyReason
+		}
 		resourceDecisions[idx] = resourceDecision
 	}
 

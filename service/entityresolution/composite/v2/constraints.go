@@ -40,6 +40,34 @@ const (
 	publishingWithheldMsg           = "composite: publishing grants withheld"
 )
 
+// creatorPublishValue is the publish entitlement identity mints for a
+// creator. A source that grants every person their own value grants publish
+// on it only to a subject holding this (requireCreatorForOwnPublish).
+const creatorPublishValue = publishingDefinition + "/value/" + actionPublish
+
+// requireCreatorForOwnPublish strips publish from the own-value sources'
+// grants unless grants hold creatorPublishValue, so a viewer holds no
+// publishing grant and the publishing_status constraint never asks arks
+// about one. A creator publishing needs the entitlement anyway.
+func (s *Service) requireCreatorForOwnPublish(grants map[string]*sealedGrant) {
+	if _, creator := grants[creatorPublishValue]; creator {
+		return
+	}
+	ownValue := map[string]bool{}
+	for _, cs := range s.sources {
+		ownValue[cs.id] = cs.cap.ownValue
+	}
+	for key, g := range grants {
+		if !ownValue[g.Source] || !slices.Contains(g.Actions, actionPublish) {
+			continue
+		}
+		g.Actions = slices.DeleteFunc(g.Actions, func(a string) bool { return a == actionPublish })
+		if len(g.Actions) == 0 {
+			delete(grants, key)
+		}
+	}
+}
+
 // publishingGrant reports whether g is one the publishing_status constraint
 // guards: any value of publishingDefinition, and any other grant carrying
 // publish (a creator publishing a catalog under their own purchase, creator

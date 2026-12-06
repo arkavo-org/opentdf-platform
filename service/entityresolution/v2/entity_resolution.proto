@@ -28,6 +28,11 @@ message ResolveEntitiesRequest {
     (buf.validate.field).required = true,
     (buf.validate.field).repeated = {min_items: 1}
   ];
+  // Arkavo fork: the resources of the decision, as on
+  // CreateEntityChainsFromTokensRequest, so an entity chain resolves against
+  // them too (opentdf-platform#78). A high field number keeps clear of
+  // upstream's.
+  repeated authorization.v2.Resource resources = 1000;
 }
 message ResolveEntitiesResponse {
   repeated EntityRepresentation entity_representations = 1;

@@ -93,6 +93,11 @@ message ResourceDecision {
   // obligations (fully qualified values) the PEP is required to fulfill on the given resource
   // i.e. https://<namespace>/obl/<definition name>/value/<value>
   repeated string required_obligations = 3;
+  // Arkavo fork: why a deny was decided, for a read by a person; empty on a
+  // permit and otherwise. One of unavailable, denied, device, owner_only,
+  // patreon_membership, subscription_available (opentdf-platform#78). A
+  // high field number keeps clear of upstream's.
+  string deny_reason = 1000;
 }
 
 // Can the identified entity/entities access?

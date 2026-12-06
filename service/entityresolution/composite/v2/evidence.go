@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opentdf/platform/service/internal/denyreason"
+
 	"github.com/opentdf/platform/service/entityresolution/source"
 )
 
@@ -44,6 +46,9 @@ type evidence struct {
 	// Device is the device a DeviceCheck token used as the subject carries,
 	// verified with the token.
 	Device *sealedDevice `json:"device,omitempty"`
+	// Notes explain a deny for a person (opentdf-platform#78); they never
+	// grant. Absent in evidence sealed before them: no reason is given.
+	Notes *denyreason.Notes `json:"notes,omitempty"`
 }
 
 // sealedDevice is what a verified device token said its device is (see

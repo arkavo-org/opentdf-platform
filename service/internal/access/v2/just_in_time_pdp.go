@@ -179,7 +179,7 @@ func (p *JustInTimePDP) GetDecision(
 
 	switch entityIdentifier.GetIdentifier().(type) {
 	case *authzV2.EntityIdentifier_EntityChain:
-		resolved, err = p.resolveEntitiesFromEntityChain(ctx, entityIdentifier.GetEntityChain())
+		resolved, err = p.resolveEntitiesFromEntityChain(ctx, entityIdentifier.GetEntityChain(), resources)
 
 	case *authzV2.EntityIdentifier_Token:
 		resolved, err = p.resolveEntitiesFromToken(ctx, entityIdentifier.GetToken(), resources)
@@ -294,7 +294,7 @@ func (p *JustInTimePDP) GetEntitlements(
 
 	switch entityIdentifier.GetIdentifier().(type) {
 	case *authzV2.EntityIdentifier_EntityChain:
-		resolved, err = p.resolveEntitiesFromEntityChain(ctx, entityIdentifier.GetEntityChain())
+		resolved, err = p.resolveEntitiesFromEntityChain(ctx, entityIdentifier.GetEntityChain(), nil)
 
 	case *authzV2.EntityIdentifier_Token:
 		resolved, err = p.resolveEntitiesFromToken(ctx, entityIdentifier.GetToken(), []*authzV2.Resource{})
@@ -402,6 +402,7 @@ type resolvedChain struct {
 func (p *JustInTimePDP) resolveEntitiesFromEntityChain(
 	ctx context.Context,
 	entityChain *entity.EntityChain,
+	resources []*authzV2.Resource,
 ) (resolvedChain, error) {
 	p.logger.DebugContext(
 		ctx,
@@ -442,7 +443,7 @@ func (p *JustInTimePDP) resolveEntitiesFromEntityChain(
 		return resolvedChain{}, errors.New("no subject entities to resolve - all were environment entities and skipped")
 	}
 
-	ersResp, err := p.sdk.EntityResolutionV2.ResolveEntities(ctx, &entityresolutionV2.ResolveEntitiesRequest{Entities: entities})
+	ersResp, err := p.sdk.EntityResolutionV2.ResolveEntities(ctx, &entityresolutionV2.ResolveEntitiesRequest{Entities: entities, Resources: resources})
 	if err != nil {
 		return resolvedChain{}, fmt.Errorf("failed to resolve entities: %w", err)
 	}
@@ -499,7 +500,7 @@ func (p *JustInTimePDP) resolveEntitiesFromToken(
 	if len(entityChains) != 1 {
 		return resolvedChain{}, fmt.Errorf("received %d entity chains in ERS response but expected exactly 1", len(entityChains))
 	}
-	return p.resolveEntitiesFromEntityChain(ctx, entityChains[0])
+	return p.resolveEntitiesFromEntityChain(ctx, entityChains[0], resources)
 }
 
 // resolveEntitiesFromRequestToken pulls the request token off the context where it has been set upstream

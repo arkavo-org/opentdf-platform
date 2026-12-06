@@ -113,12 +113,13 @@ services:
         issuer: https://identity.arkavo.net
         grants:
           - https://arkavo.net/attr/creator
-        actions: [read, publish]   # publish: a catalog sealed to the own value
+        actions: [read, publish]   # publish: a catalog sealed to the own value, with arkavo-creator/value/publish only
         subjects: [person]
         pep_assertable: true
 
       # A creator's own purchase value, purchase/value/<arkavo account id>,
-      # with read and publish: the own-account rule of opentdf-platform#78.
+      # with read, and publish for a holder of arkavo-creator/value/publish:
+      # the own-account rule of opentdf-platform#78.
       # Persons only; publish is withheld while publishing_status finds the
       # creator suspended. pep_assertable for the catalog node, as above.
       - id: purchase
