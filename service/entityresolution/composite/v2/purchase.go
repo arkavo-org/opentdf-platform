@@ -36,7 +36,8 @@ type purchaseLookup interface {
 	Lookup(ctx context.Context, buyer, creator string) (time.Time, error)
 }
 
-// purchaseSource grants a person their own value of the purchase definition
+// purchaseSource grants a person their own value of its definition. As the
+// purchase source it owns the purchase definition
 // (the own-account rule, by which a creator opens and publishes what they
 // sell) and, with a lookup, read on each requested value whose creator the
 // person has bought access to.
@@ -45,8 +46,9 @@ type purchaseSource struct {
 	lookup     purchaseLookup
 }
 
-// newPurchaseSource returns the purchase source. A nil lookup grants only the
-// own value.
+// newPurchaseSource returns the purchase source, or with a nil lookup an
+// own-account source: only the own value of definition (e.g.
+// creator/value/<account id>, read and publish, opentdf-platform#78).
 func newPurchaseSource(definition string, lookup purchaseLookup) source.Source {
 	key, _ := definitionKey(definition)
 	return &purchaseSource{definition: key, lookup: lookup}

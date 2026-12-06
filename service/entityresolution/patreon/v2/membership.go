@@ -44,8 +44,9 @@ type materializedMembership struct {
 	tierSlugs  []string
 }
 
-// arkavoPatreonClaim is the parsed arkavo_patreon claim. Its role and a
-// creator's own campaign_id are not read: no source branches on role.
+// arkavoPatreonClaim is the parsed arkavo_patreon claim: the membership view.
+// A creator's role and own campaign_id are read only by creatorCampaignID,
+// for the campaign publish grant.
 type arkavoPatreonClaim struct {
 	userID      string
 	memberships []materializedMembership

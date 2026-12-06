@@ -33,6 +33,12 @@ var sourceFactories = map[string]func(SourceConfig) (source.Source, error){
 		}
 		return newTokenClaimsSource(claim, sc.Grants), nil
 	},
+	typeOwnAccount: func(sc SourceConfig) (source.Source, error) {
+		if len(sc.Grants) != 1 {
+			return nil, errors.New("an own-account source needs exactly one definition")
+		}
+		return newPurchaseSource(sc.Grants[0], nil), nil
+	},
 }
 
 // Register builds the composite resolver from the service config: it decodes
