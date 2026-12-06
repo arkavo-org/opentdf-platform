@@ -122,7 +122,8 @@ attributes:
   # UUID. The composite ERS's purchase source grants a person their own value
   # (read, publish), so a creator opens and publishes what they sell; the
   # publishing_status constraint strips publish from it while arks reports
-  # the creator suspended. Buyers' values are not granted yet. Never combine
+  # the creator suspended. With purchase_lookup set, a buyer gets read on a
+  # creator's value while identity says their purchase is live. Never combine
   # it with the campaign or creator attributes on one TDF.
   - namespace: arkavo.net
     name: purchase

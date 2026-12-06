@@ -19,6 +19,7 @@ import (
 	"github.com/opentdf/platform/service/internal/agentstatus"
 	"github.com/opentdf/platform/service/internal/chaindevice"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
+	"github.com/opentdf/platform/service/internal/purchasestatus"
 	"github.com/opentdf/platform/service/pkg/config"
 )
 
@@ -58,6 +59,9 @@ type Config struct {
 	Evidence    EvidenceConfig    `mapstructure:"evidence"`
 	Sources     []SourceConfig    `mapstructure:"sources"`
 	Constraints ConstraintsConfig `mapstructure:"constraints"`
+	// PurchaseLookup unset leaves buyers ungranted: the purchase source grants
+	// only a creator's own value. A partial block is a startup error.
+	PurchaseLookup purchasestatus.Config `mapstructure:"purchase_lookup"`
 }
 
 // EvidenceConfig configures who may issue the tokens the sources read and
@@ -139,6 +143,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Any("sources", sources),
 		slog.String("agent_status_url", c.Constraints.AgentStatus.URL),
 		slog.String("publishing_status_url", c.Constraints.PublishingStatus.URL),
+		slog.String("purchase_lookup_url", c.PurchaseLookup.URL),
 	)
 }
 
@@ -207,6 +212,14 @@ func (c Config) Validate() error {
 	if c.Constraints.PublishingStatus.Enabled() {
 		if _, err := publishingstatus.New(c.Constraints.PublishingStatus); err != nil {
 			return fmt.Errorf("constraints.publishing_status: %w", err)
+		}
+	}
+	if c.PurchaseLookup.Enabled() {
+		if err := c.PurchaseLookup.Validate(); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(c.Sources, func(sc SourceConfig) bool { return sc.Type == typePurchase }) {
+			return errors.New("purchase_lookup is set but no source has type purchase")
 		}
 	}
 	return nil
