@@ -734,7 +734,7 @@ Complete configs: [`examples/config/opentdf-patreon-prod.yaml`](../examples/conf
         pep_assertable: true
 ```
 
-**Sold content (purchase).** Content a viewer buys time-limited access to, outside Patreon, is sealed to `https://arkavo.net/attr/purchase/value/<creator account id>` (opentdf-platform#78), the creator's bare lowercase account UUID. The policy declares `purchase` with no values, as for `creator`. A `purchase` source owning it grants a person their own value, built from the token's `arkavo_account_id` when that is a canonical UUID: the own-account rule, by which a creator opens and publishes what they sell. Its `grants` must be exactly the `purchase` definition, its `actions` only `read` and `publish`, its `subjects` only `person`, and it reads no options; agents, devices and subjects with no trust get nothing. While `constraints.publishing_status` is set and arks does not answer that the creator is not suspended, the own value loses `publish` and keeps `read`, as `arkavo-creator` values are dropped. A buyer's value is not granted by this source yet.
+**Sold content (purchase).** Content a viewer buys time-limited access to, outside Patreon, is sealed to `https://arkavo.net/attr/purchase/value/<creator account id>` (opentdf-platform#78), the creator's bare lowercase account UUID. The policy declares `purchase` with no values, as for `creator`. A `purchase` source owning it grants a person their own value, built from the token's `arkavo_account_id` when that is a canonical UUID: the own-account rule, by which a creator opens and publishes what they sell. Its `grants` must be exactly the `purchase` definition, its `actions` only `read` and `publish`, its `subjects` only `person`, and it reads no options; agents, devices and subjects with no trust get nothing. While `constraints.publishing_status` is set and arks does not answer that the creator is not suspended, the own value loses `publish` and keeps `read`, as `arkavo-creator` values are dropped. With `purchase_lookup` set, the source also grants **buyers** `read` (never `publish`) on each other value of `purchase` among the decision's requested resources, when identity answers `GET /accounts/<buyer>/purchases/<creator>` with 200 `{"expires_at": <unix seconds>}`. A 404 or any failure grants nothing; only a yes is cached, for at most `cache_ttl` (default and maximum 5 s) and never past `expires_at`, and the grant itself expires then too, so a refund or expiry takes effect within about 5 s, sealed evidence included. At most 16 creators are looked up per decision, under the source deadline less 25 ms, so a slow identity denies the buyer but keeps the creator's own value. Only the token route carries resources, so `GetEntitlements` lists no bought values. The client must be on identity's `ENTITY_CLIENT_IDS` or `ADMIN_CLIENT_IDS`.
 
 ```yaml
       - id: purchase
@@ -745,6 +745,16 @@ Complete configs: [`examples/config/opentdf-patreon-prod.yaml`](../examples/conf
         actions: [read, publish]
         subjects: [person]
         pep_assertable: true
+```
+
+```yaml
+    # services.entityresolution, beside sources:
+    purchase_lookup:
+      url: https://identity.arkavo.net
+      client_id: opentdf-platform
+      client_secret: ""   # a secret: supply it as the seal key is, never in a committed file
+      # timeout: 3s      # at most 5s; the source deadline usually bounds it first
+      # cache_ttl: 5s    # at most 5s
 ```
 
 **Converting a `patreon` or `arkavo` mode config.** Those modes are gone: `mode: patreon` or `mode: arkavo`, in any case, is a startup error. So is any of their top-level keys below, with or without `sources`, and an `evidence` or `constraints` block without `sources` (it would otherwise start Keycloak). `cache_expiration` stays where it is.

@@ -1,12 +1,17 @@
 package composite
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/opentdf/platform/service/entityresolution/source"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
+	"github.com/opentdf/platform/service/internal/purchasestatus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,11 +33,11 @@ func purchaseSourceConfig() SourceConfig {
 
 func purchaseConfigured() configuredSource {
 	sc := purchaseSourceConfig()
-	return sourceOf(sc, newPurchaseSource(sc.Grants[0]))
+	return sourceOf(sc, newPurchaseSource(sc.Grants[0], nil))
 }
 
 func TestPurchaseSource_OwnAccountValue(t *testing.T) {
-	src := newPurchaseSource(purchaseDef)
+	src := newPurchaseSource(purchaseDef, nil)
 	for name, tc := range map[string]struct {
 		account string
 		want    string
@@ -56,7 +61,7 @@ func TestPurchaseSource_OwnAccountValue(t *testing.T) {
 }
 
 func TestPurchaseSource_NoGrant(t *testing.T) {
-	src := newPurchaseSource(purchaseDef)
+	src := newPurchaseSource(purchaseDef, nil)
 	person := func(account string) source.Subject {
 		return source.Subject{Kind: source.KindPerson, AccountID: account, Trust: source.TrustVerified}
 	}
@@ -156,7 +161,7 @@ func TestPurchase_ReadOnlyNoCall(t *testing.T) {
 	var calls int
 	sc := purchaseSourceConfig()
 	sc.Actions = []string{"read"}
-	svc := newTestService(t, testConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{sourceOf(sc, newPurchaseSource(purchaseDef))}, nil)
+	svc := newTestService(t, testConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{sourceOf(sc, newPurchaseSource(purchaseDef, nil))}, nil)
 	svc.publishing = fakePublishing{err: suspended(), calls: &calls}
 	ev := creatorEvidence(t, svc)
 	assert.Equal(t, []string{"read"}, ownPurchaseActions(ev))
@@ -194,4 +199,151 @@ func TestValidate_Purchase(t *testing.T) {
 			}
 		})
 	}
+}
+
+const (
+	soldCreator   = "6f1c2d3e-0000-4000-8000-00000000abcd"
+	soldValue     = purchaseDef + "/value/" + soldCreator
+	unsoldCreator = "6f1c2d3e-0000-4000-8000-00000000dead"
+	unsoldValue   = purchaseDef + "/value/" + unsoldCreator
+)
+
+// fakeLookup answers yes until until for the creators in yes, no for the
+// rest, and records each call.
+type fakeLookup struct {
+	mu    sync.Mutex
+	yes   map[string]time.Time
+	err   error
+	delay time.Duration
+	calls []string
+}
+
+func (f *fakeLookup) Lookup(ctx context.Context, buyer, creator string) (time.Time, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, buyer+"/"+creator)
+	until, ok := f.yes[creator]
+	f.mu.Unlock()
+	if f.delay > 0 {
+		select {
+		case <-time.After(f.delay):
+		case <-ctx.Done():
+			return time.Time{}, ctx.Err()
+		}
+	}
+	if f.err != nil {
+		return time.Time{}, f.err
+	}
+	if !ok {
+		return time.Time{}, purchasestatus.ErrNoPurchase
+	}
+	return until, nil
+}
+
+func purchaseWithLookup(lookup purchaseLookup) configuredSource {
+	sc := purchaseSourceConfig()
+	return sourceOf(sc, newPurchaseSource(purchaseDefinition, lookup))
+}
+
+func buyerEvidence(t *testing.T, lookup purchaseLookup, resources ...string) evidence {
+	t.Helper()
+	svc := newTestService(t, testConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{purchaseWithLookup(lookup)}, nil)
+	return tokenEvidence(t, svc, signCWT(t, creatorClaims(time.Now().Add(time.Hour))), resourceOf(resources...)...)
+}
+
+func grantOf(ev evidence, fqn string) (sealedGrant, bool) {
+	for _, g := range ev.Grants {
+		if g.FQN == fqn {
+			return g, true
+		}
+	}
+	return sealedGrant{}, false
+}
+
+// A buyer gets read, never publish, on a creator identity says they bought,
+// expiring when the lookup's answer lapses; nothing on one they did not.
+func TestPurchase_BuyerRead(t *testing.T) {
+	until := time.Now().Add(4 * time.Second).Truncate(time.Second)
+	lookup := &fakeLookup{yes: map[string]time.Time{soldCreator: until}}
+	ev := buyerEvidence(t, lookup, strings.ToUpper(soldValue), unsoldValue)
+
+	g, ok := grantOf(ev, soldValue)
+	require.True(t, ok)
+	assert.Equal(t, []string{"read"}, g.Actions)
+	wantExp := until.Unix()
+	assert.Equal(t, wantExp, g.Exp)
+	_, ok = grantOf(ev, unsoldValue)
+	assert.False(t, ok)
+	assert.ElementsMatch(t, []string{"read", "publish"}, ownPurchaseActions(ev), "the own value is unchanged")
+	assert.ElementsMatch(t, []string{creatorAccount + "/" + soldCreator, creatorAccount + "/" + unsoldCreator}, lookup.calls)
+}
+
+func TestPurchase_LookupScope(t *testing.T) {
+	lookup := &fakeLookup{yes: map[string]time.Time{}}
+	resources := []string{
+		ownPurchaseValue,     // own: never looked up
+		soldValue, soldValue, // asked once
+		purchaseDef + "/value/not-a-uuid",       // malformed
+		perCreatorDef + "/value/" + soldCreator, // another definition
+	}
+	for i := range maxPurchaseLookups + 4 {
+		resources = append(resources, fmt.Sprintf("%s/value/00000000-0000-4000-8000-%012d", purchaseDef, i))
+	}
+	buyerEvidence(t, lookup, resources...)
+	assert.Len(t, lookup.calls, maxPurchaseLookups)
+	assert.Contains(t, lookup.calls, creatorAccount+"/"+soldCreator, "listed first, so within the cap")
+	assert.NotContains(t, lookup.calls, creatorAccount+"/"+creatorAccount)
+}
+
+func TestPurchase_NoResourcesNoLookup(t *testing.T) {
+	lookup := &fakeLookup{}
+	ev := buyerEvidence(t, lookup)
+	assert.Empty(t, lookup.calls)
+	assert.ElementsMatch(t, []string{"read", "publish"}, ownPurchaseActions(ev))
+}
+
+// Identity failing or slow denies the buyer and keeps the own value: the
+// source answers before the resolver's deadline.
+func TestPurchase_LookupFailureKeepsOwnValue(t *testing.T) {
+	for name, lookup := range map[string]*fakeLookup{
+		"error": {err: errors.New("identity down")},
+		"slow":  {yes: map[string]time.Time{soldCreator: time.Now().Add(time.Hour)}, delay: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := buyerEvidence(t, lookup, soldValue)
+			_, ok := grantOf(ev, soldValue)
+			assert.False(t, ok)
+			assert.ElementsMatch(t, []string{"read", "publish"}, ownPurchaseActions(ev))
+			assert.Equal(t, source.OutcomeComplete, ev.Outcomes["purchase"])
+		})
+	}
+}
+
+// A buyer's read is not a publishing grant: suspension does not touch it.
+func TestPurchase_SuspensionLeavesBuyerRead(t *testing.T) {
+	svc := newTestService(t, testConfig(), verifiersFor(&fakeVerifier{}),
+		[]configuredSource{purchaseWithLookup(&fakeLookup{yes: map[string]time.Time{soldCreator: time.Now().Add(time.Hour)}})}, nil)
+	svc.publishing = fakePublishing{err: suspended()}
+	ev := tokenEvidence(t, svc, signCWT(t, creatorClaims(time.Now().Add(time.Hour))), resourceOf(soldValue)...)
+	g, ok := grantOf(ev, soldValue)
+	require.True(t, ok)
+	assert.Equal(t, []string{"read"}, g.Actions)
+	assert.Equal(t, []string{"read"}, ownPurchaseActions(ev))
+}
+
+func TestValidate_PurchaseLookup(t *testing.T) {
+	lookup := purchasestatus.Config{URL: "https://identity.example.com", ClientID: "c", ClientSecret: "s"}
+	c := validConfig()
+	c.Sources = append(c.Sources, purchaseSourceConfig())
+	c.PurchaseLookup = lookup
+	require.NoError(t, c.Validate())
+
+	c = validConfig()
+	c.PurchaseLookup = lookup
+	require.ErrorContains(t, c.Validate(), "no source has type purchase")
+
+	c = validConfig()
+	c.Sources = append(c.Sources, purchaseSourceConfig())
+	c.PurchaseLookup = purchasestatus.Config{URL: "https://identity.example.com", ClientID: "c"}
+	require.ErrorContains(t, c.Validate(), "purchase_lookup")
+	assert.NotContains(t, fmt.Sprint(Config{PurchaseLookup: lookup}), "client_secret: s")
 }

@@ -124,6 +124,15 @@ services:
         subjects: [person]
         pep_assertable: true
 
+    # Buyers of a creator's sold content get read on purchase/value/<creator>
+    # while identity says their purchase is live (opentdf-platform#78). Unset,
+    # the purchase source grants only a creator's own value. The client must
+    # be on identity's ENTITY_CLIENT_IDS.
+    # purchase_lookup:
+    #   url: https://identity.arkavo.net
+    #   client_id: opentdf-platform
+    #   client_secret: <from the environment>
+
     # constraints: agent_status is unset, so every agent subject is withheld.
     # Device rules (what a device may do for a person) are not set here: they
     # are the policy file's device_rules section.

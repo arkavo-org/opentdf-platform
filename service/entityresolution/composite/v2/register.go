@@ -11,6 +11,7 @@ import (
 	"github.com/opentdf/platform/service/internal/agentstatus"
 	"github.com/opentdf/platform/service/internal/auth"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
+	"github.com/opentdf/platform/service/internal/purchasestatus"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/pkg/config"
 )
@@ -31,9 +32,6 @@ var sourceFactories = map[string]func(SourceConfig) (source.Source, error){
 			return nil, errors.New("a token-claims source needs a non-empty string claim")
 		}
 		return newTokenClaimsSource(claim, sc.Grants), nil
-	},
-	typePurchase: func(SourceConfig) (source.Source, error) {
-		return newPurchaseSource(purchaseDefinition), nil
 	},
 }
 
@@ -66,8 +64,23 @@ func Register(in config.ServiceConfig, log *logger.Logger) (*Service, error) {
 		verifiers[is.Issuer] = v
 	}
 
+	// Assigned only from a successful New: a typed nil *purchasestatus.Client
+	// in the interface would read as set.
+	var lookup purchaseLookup
+	if cfg.PurchaseLookup.Enabled() {
+		client, lErr := purchasestatus.New(cfg.PurchaseLookup)
+		if lErr != nil {
+			return nil, fmt.Errorf("purchase_lookup: %w", lErr)
+		}
+		lookup = client
+	}
 	sources := make([]configuredSource, 0, len(cfg.Sources))
 	for _, sc := range cfg.Sources {
+		if sc.Type == typePurchase {
+			// Built here, not by a factory: it takes the lookup client.
+			sources = append(sources, configuredSource{id: sc.ID, propsKey: sc.PropertiesKey, cap: newCapability(sc), src: newPurchaseSource(purchaseDefinition, lookup)})
+			continue
+		}
 		build, ok := sourceFactories[sc.Type]
 		if !ok {
 			return nil, fmt.Errorf("source %q: unknown type %q", sc.ID, sc.Type)
