@@ -412,6 +412,17 @@ func (p *Provider) extractSRTBody(ctx context.Context, headers http.Header, in *
 		slog.String("rewrap_srt", rbString),
 	)
 
+	// An ML-KEM-1024 session key (TDF-JSON draft-01 §3.4). x509 does not parse
+	// ML-KEM SPKI, so it is recognized first; tdf3Rewrap gates it on
+	// Preview.MLKEMTDFEnabled.
+	if _, isMLKEM, err := security.ParseMLKEM1024ClientKey(requestBody.GetClientPublicKey()); isMLKEM {
+		if err != nil {
+			p.Logger.WarnContext(ctx, "failure to parse clientPublicKey", slog.Any("error", err))
+			return nil, isV1, err400("clientPublicKey parse failure")
+		}
+		return &requestBody, isV1, nil
+	}
+
 	block, _ := pem.Decode([]byte(requestBody.GetClientPublicKey()))
 	if block == nil {
 		p.Logger.WarnContext(ctx, "missing clientPublicKey")
@@ -1046,11 +1057,28 @@ func (p *Provider) tdf3Rewrap(ctx context.Context, requests []*kaspb.UnsignedRew
 		return "", results, nil
 	}
 
-	asymEncrypt, err := ocrypto.FromPublicPEMWithSalt(clientPublicKey, security.TDFSalt(), nil)
-	if err != nil {
-		p.Logger.WarnContext(ctx, "ocrypto.NewAsymEncryption", slog.Any("error", err))
+	var asymEncrypt ocrypto.PublicKeyEncryptor
+	mlkemSessionKey, isMLKEM, err := security.ParseMLKEM1024ClientKey(clientPublicKey)
+	switch {
+	case isMLKEM && err != nil:
+		p.Logger.WarnContext(ctx, "invalid ML-KEM-1024 clientPublicKey", slog.Any("error", err))
 		failAllKaos(requests, results, err400("invalid request"))
 		return "", results, nil
+	case isMLKEM && !p.Preview.MLKEMTDFEnabled:
+		p.Logger.ErrorContext(ctx, "ml-kem session key not enabled")
+		failAllKaos(requests, results, err400("invalid request"))
+		return "", results, nil
+	case isMLKEM:
+		// Each DEK goes back in an mlkem-wrapped envelope; there is no session
+		// public key in the response.
+		asymEncrypt = mlkemSessionKey
+	default:
+		asymEncrypt, err = ocrypto.FromPublicPEMWithSalt(clientPublicKey, security.TDFSalt(), nil)
+		if err != nil {
+			p.Logger.WarnContext(ctx, "ocrypto.NewAsymEncryption", slog.Any("error", err))
+			failAllKaos(requests, results, err400("invalid request"))
+			return "", results, nil
+		}
 	}
 	encap := security.OCEncapsulator{PublicKeyEncryptor: asymEncrypt}
 
