@@ -316,6 +316,10 @@ Its private half is either a local PKCS#8 PEM file holding the 64-byte seed (`pr
 or an AWS KMS key with key spec `ML_KEM_1024` and key usage `ENCAPSULATE_DECAPSULATE` (`kms_key_id`).
 `cert` is ignored for ML-KEM keys. The KAS serves them only when `kas.preview.mlkem_tdf_enabled` is on.
 
+With the same flag on, a rewrap request may also carry an ML-KEM-1024 `clientPublicKey` (PEM SPKI, OID 2.16.840.1.101.3.4.4.3), as OpenTDFKit sends for `mlkem-wrapped` key access objects.
+The KAS then returns each key in an `mlkem-wrapped` envelope encapsulated to that key, with no session public key.
+ML-KEM-768 client keys are refused.
+
 With `kms_key_id`, the private key never leaves KMS:
 
 - The KAS uses the default AWS credential chain (environment, shared config, instance or task role).
@@ -467,7 +471,7 @@ Environment Variable: `OPENTDF_SERVICES_KAS_KEYRING='[{"kid":"k1","alg":"rsa:204
 | `keyring.*.legacy`       | Indicates this may be used for TDFs with no key ID; default if all unspecified. | inferred |
 | `preview.ec_tdf_enabled` | Whether tdf based ecc support is enabled.                                       | `false`  |
 | `preview.key_management` | Whether new key management features are enabled.                                | `false`  |
-| `preview.mlkem_tdf_enabled` | Whether `mlkem:1024` keys and `mlkem-wrapped` rewraps are enabled. See [ML-KEM-1024 keys](#ml-kem-1024-keys). | `false`  |
+| `preview.mlkem_tdf_enabled` | Whether `mlkem:1024` keys, `mlkem-wrapped` rewraps and ML-KEM-1024 client session keys are enabled. See [ML-KEM-1024 keys](#ml-kem-1024-keys). | `false`  |
 | `root_key`               | Key needed when new key_management functionality is enabled.                    |          |
 | `enforce_dissem`         | Enforce each policy's `dissem` list against the requester's token `sub`, for every caller. See below. | `false`  |
 | `max_mlkem_kaos_per_request` | Most `mlkem-wrapped` key access objects one rewrap request may carry, summed across its policies. `0` means the default; negative stops the server at startup. See below. | `128` |

@@ -103,7 +103,8 @@ type Preview struct {
 	ECTDFEnabled  bool `mapstructure:"ec_tdf_enabled" json:"ec_tdf_enabled"`
 	KeyManagement bool `mapstructure:"key_management" json:"key_management"`
 	// MLKEMTDFEnabled enables rewrap of `mlkem-wrapped` KAOs (pure
-	// ML-KEM-1024, FIPS 203) and serving mlkem:1024 public keys.
+	// ML-KEM-1024, FIPS 203), serving mlkem:1024 public keys, and ML-KEM-1024
+	// client session keys in rewrap requests.
 	// Same key as upstream opentdf/platform.
 	MLKEMTDFEnabled bool `mapstructure:"mlkem_tdf_enabled" json:"mlkem_tdf_enabled"`
 }
