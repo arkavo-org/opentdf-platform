@@ -38,6 +38,7 @@ const (
 	typePatreonToken = "patreon-token"
 	typeTokenClaims  = "token-claims"
 	typePurchase     = "purchase"
+	typeOwnAccount   = "own-account"
 	// removedTypeDeviceClass was a source granting by device class. Devices
 	// never grant, so Validate refuses it by name.
 	removedTypeDeviceClass = "device-class"
@@ -88,7 +89,7 @@ type IssuerConfig struct {
 // SourceConfig configures one source and its capability.
 type SourceConfig struct {
 	ID string `mapstructure:"id"`
-	// Type is patreon-token, token-claims or purchase.
+	// Type is patreon-token, token-claims, purchase or own-account.
 	Type   string `mapstructure:"type"`
 	Issuer string `mapstructure:"issuer"`
 	// Grants are the attribute definition FQNs this source owns.
@@ -320,7 +321,7 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 
 func (sc SourceConfig) validate(issuers map[string]bool) error {
 	switch sc.Type {
-	case typePatreonToken, typeTokenClaims, typePurchase:
+	case typePatreonToken, typeTokenClaims, typePurchase, typeOwnAccount:
 	case removedTypeDeviceClass:
 		return fmt.Errorf("type %q was removed: devices never grant; %s", sc.Type, movedToDeviceRules)
 	default:
@@ -356,6 +357,9 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 		if !ownsExactly(owned, want) {
 			return fmt.Errorf("a patreon-token source's grants must be exactly %s and %s, the definitions in its entitlements_namespace", want[0], want[1])
 		}
+		if opts.PublishOwnCampaign && !slices.Contains(sc.Actions, actionPublish) {
+			return errors.New("publish_own_campaign needs publish in the source's actions")
+		}
 	case typeTokenClaims:
 		if err := rejectUnknownOptions(sc.Options, optionClaim); err != nil {
 			return err
@@ -364,29 +368,36 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 			return errors.New("a token-claims source needs a non-empty string claim")
 		}
 	case typePurchase:
-		return sc.validatePurchase(owned)
+		if !ownsExactly(owned, []string{purchaseDefinition}) {
+			return fmt.Errorf("a purchase source's grants must be exactly %s", purchaseDefinition)
+		}
+		return sc.validateOwnAccount("purchase")
+	case typeOwnAccount:
+		if len(owned) != 1 {
+			return errors.New("an own-account source's grants must be exactly one definition")
+		}
+		if owned[purchaseDefinition] {
+			return fmt.Errorf("%s is granted by a purchase source, not own-account", purchaseDefinition)
+		}
+		return sc.validateOwnAccount("own-account")
 	}
 	return nil
 }
 
-// validatePurchase checks a purchase source: it owns exactly the purchase
-// definition, which the publishing_status constraint knows by name, grants
-// only read and publish, serves persons alone and reads no options.
-func (sc SourceConfig) validatePurchase(owned map[string]bool) error {
+// validateOwnAccount checks what purchase and own-account sources share:
+// they grant only read and publish, serve persons alone and read no options.
+func (sc SourceConfig) validateOwnAccount(kind string) error {
 	for key := range sc.Options {
-		return fmt.Errorf("unknown option %q (a purchase source reads no options)", key)
-	}
-	if !ownsExactly(owned, []string{purchaseDefinition}) {
-		return fmt.Errorf("a purchase source's grants must be exactly %s", purchaseDefinition)
+		return fmt.Errorf("unknown option %q (a %s source reads no options)", key, kind)
 	}
 	for _, a := range sc.Actions {
 		if a != defaultAction && a != actionPublish {
-			return fmt.Errorf("a purchase source grants only %s and %s, not %q", defaultAction, actionPublish, a)
+			return fmt.Errorf("a %s source grants only %s and %s, not %q", kind, defaultAction, actionPublish, a)
 		}
 	}
 	for _, k := range sc.Subjects {
 		if k != source.KindPerson {
-			return fmt.Errorf("a purchase source serves only %s subjects, not %q", source.KindPerson, k)
+			return fmt.Errorf("a %s source serves only %s subjects, not %q", kind, source.KindPerson, k)
 		}
 	}
 	return nil

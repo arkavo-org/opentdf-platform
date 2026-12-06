@@ -89,6 +89,11 @@ services:
         # Non-Patreon traffic resolves as a free follower so it still flows
         # through subject mappings instead of erroring NotFound.
         infer_unknown_as_free: true
+        # A campaign's creator (arkavo_patreon role creator, that campaign_id,
+        # and the value in arkavo_entitlements) may publish a catalog under
+        # it. Tiers and members stay read-only.
+        publish_own_campaign: true
+        actions: [read, publish]
 
       - id: identity-core
         type: token-claims
@@ -104,11 +109,12 @@ services:
       # (opentdf-platform#64). pep_assertable like patreon: the catalog node
       # decides GET /v2/catalogs/<sub> on the claims chain it verified.
       - id: creator
-        type: token-claims
+        type: own-account          # was token-claims: same value, now with publish
         issuer: https://identity.arkavo.net
-        claim: arkavo_entitlements
         grants:
           - https://arkavo.net/attr/creator
+        actions: [read, publish]   # publish: a catalog sealed to the own value
+        subjects: [person]
         pep_assertable: true
 
       # A creator's own purchase value, purchase/value/<arkavo account id>,

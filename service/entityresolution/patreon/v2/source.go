@@ -24,6 +24,9 @@ type SourceConfig struct {
 	// InferUnknownAsFree gives a subject with no arkavo_patreon claim the
 	// free membership view instead of nothing.
 	InferUnknownAsFree bool `mapstructure:"infer_unknown_as_free"`
+	// PublishOwnCampaign also grants a campaign's creator publish on its
+	// campaign value. The source's actions must then include publish.
+	PublishOwnCampaign bool `mapstructure:"publish_own_campaign"`
 }
 
 // Definitions returns the attribute definition FQNs the source grants values
@@ -45,13 +48,14 @@ func (c SourceConfig) namespace() string {
 type tokenSource struct {
 	namespace          string
 	inferUnknownAsFree bool
+	publishOwnCampaign bool
 }
 
 // NewTokenSource returns the source that reads Patreon grants from the
 // verified token's arkavo_entitlements claim and Patreon properties from its
 // arkavo_patreon claim.
 func NewTokenSource(cfg SourceConfig) source.Source {
-	return &tokenSource{namespace: cfg.namespace(), inferUnknownAsFree: cfg.InferUnknownAsFree}
+	return &tokenSource{namespace: cfg.namespace(), inferUnknownAsFree: cfg.InferUnknownAsFree, publishOwnCampaign: cfg.PublishOwnCampaign}
 }
 
 // Resolve never fails: there is no I/O, and malformed claim data is dropped.
@@ -86,7 +90,31 @@ func (s *tokenSource) grants(claims map[string]any) []source.Grant {
 		seen[key] = true
 		out = append(out, source.Grant{FQN: key, Actions: []string{"read"}})
 	}
+	// With publish_own_campaign, a campaign's creator may also publish under
+	// its campaign value, as a grant of its own. Both the value (arkavo_entitlements) and the creator
+	// role with that campaign_id (arkavo_patreon) must say so; role alone
+	// never grants.
+	if own := creatorCampaignID(claims); s.publishOwnCampaign && own != "" {
+		key := "https://" + s.namespace + "/attr/" + campaignAttributeName + "/value/" + own
+		if seen[key] {
+			out = append(out, source.Grant{FQN: key, Actions: []string{"publish"}})
+		}
+	}
 	return out
+}
+
+// creatorCampaignID returns the campaign_id of an arkavo_patreon claim whose
+// role is creator, when it is a numeric campaign ID, or "".
+func creatorCampaignID(claims map[string]any) string {
+	raw, _ := claims["arkavo_patreon"].(map[string]any)
+	if role, _ := raw["role"].(string); role != "creator" {
+		return ""
+	}
+	id, _ := raw["campaign_id"].(string)
+	if !numericCampaignID.MatchString(id) {
+		return ""
+	}
+	return id
 }
 
 func validValue(fqn source.FQN) bool {
