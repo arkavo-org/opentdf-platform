@@ -33,6 +33,9 @@ message ResolveEntitiesRequest {
   // them too (opentdf-platform#78). A high field number keeps clear of
   // upstream's.
   repeated authorization.v2.Resource resources = 1000;
+  // Arkavo fork: the decision's action name, so the ERS can skip work that
+  // only an action needs (publish). Empty means unknown: treat as any action.
+  string action = 1001;
 }
 message ResolveEntitiesResponse {
   repeated EntityRepresentation entity_representations = 1;
@@ -50,6 +53,8 @@ message CreateEntityChainsFromTokensRequest {
   repeated entity.Token tokens = 1;
   // resources to consider for direct entitlements (experimental)
   repeated authorization.v2.Resource resources = 2;
+  // Arkavo fork: as on ResolveEntitiesRequest.
+  string action = 1001;
 }
 
 message CreateEntityChainsFromTokensResponse {
