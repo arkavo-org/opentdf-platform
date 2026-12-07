@@ -520,15 +520,51 @@ func extractPolicyBinding(policyBinding interface{}) (string, error) {
 	}
 }
 
+// errPolicyUUIDShape refuses a policy uuid that is not the hyphenated
+// 8-4-4-4-12 form. uuid.UUID alone would also accept 32 hex digits, braces
+// and urn:uuid:, so one policy could be named by several strings.
+var errPolicyUUIDShape = errors.New("policy uuid is not a hyphenated uuid")
+
+// isHyphenatedUUID reports whether s is 36 bytes with hyphens at offsets 8, 13,
+// 18 and 23 and hex digits, of either case, elsewhere.
+func isHyphenatedUUID(s string) bool {
+	if len(s) != 36 { //nolint:mnd // the hyphenated uuid length
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23: //nolint:mnd // hyphen offsets of the 8-4-4-4-12 form
+			if c != '-' {
+				return false
+			}
+		default:
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // decodePolicy reads a request's policy body (base64 JSON). It touches no key
-// material.
+// material. The policy uuid must be a hyphenated uuid, in either case.
 func decodePolicy(body string) (*Policy, error) {
 	policy := &Policy{}
 	raw, err := base64.StdEncoding.DecodeString(body)
-	if err == nil {
-		err = json.Unmarshal(raw, policy)
+	if err != nil {
+		return policy, err
 	}
-	return policy, err
+	var id struct {
+		UUID string `json:"uuid"`
+	}
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return policy, err
+	}
+	if !isHyphenatedUUID(id.UUID) {
+		return policy, errPolicyUUIDShape
+	}
+	return policy, json.Unmarshal(raw, policy)
 }
 
 func getEntityInfo(ctx context.Context, logger *logger.Logger) (*entityInfo, error) {
