@@ -16,7 +16,7 @@ const ownCreatorValue = creatorSelfDef + "/value/" + creatorAccount
 // source with publish_own_campaign and an own-account creator source.
 func catalogSources() []configuredSource {
 	p := SourceConfig{
-		ID: "patreon", Issuer: testIssuer,
+		ID: "patreon", Type: typePatreonToken, Issuer: testIssuer,
 		Grants:        []string{campaignDef, tierDef},
 		Actions:       []string{"read", "publish"},
 		PropertiesKey: "patreon", PEPAssertable: true,
@@ -48,6 +48,35 @@ func TestCatalogPublish_CreatorAndCampaign(t *testing.T) {
 	assert.ElementsMatch(t, []string{"read", "publish"}, actionsFor(ev, creatorCampaign))
 	assert.ElementsMatch(t, []string{"read", "publish"}, actionsFor(ev, ownCreatorValue))
 	assert.Equal(t, []string{"read"}, actionsFor(ev, creatorSupporter), "tiers stay read")
+}
+
+// Owning a Patreon campaign is not paying Arkavo: without the creator
+// entitlement the own campaign and own creator value are read-only, on the
+// token route and the PEP's claims chain alike.
+func TestCatalogPublish_OwnCampaignNeedsPaidEntitlement(t *testing.T) {
+	// identity-core pep_assertable, as production runs it.
+	sources := append([]configuredSource{pepIdentityCore()}, catalogSources()[1:]...)
+	svc := newTestService(t, pepConfig(), verifiersFor(&fakeVerifier{}), sources, nil)
+	pdp := pdpFor(t, svc, patreonPolicy)
+	unpaid := creatorClaims(time.Now().Add(time.Hour))
+	unpaid["arkavo_entitlements"] = []any{creatorCampaign, creatorSupporter, creatorFree, creatorTier555, decryptValue}
+	paid := creatorClaims(time.Now().Add(time.Hour))
+	for name, tc := range map[string]struct {
+		claims map[string]any
+		want   bool
+	}{"paid": {paid, true}, "unpaid": {unpaid, false}} {
+		chain := map[string]any{}
+		for k, v := range tc.claims {
+			if k != "exp" {
+				chain[k] = v
+			}
+		}
+		for _, fqn := range []string{creatorCampaign, ownCreatorValue} {
+			assert.Equal(t, tc.want, permittedTo(t, pdp, "arks-media", "publish", tokenIdentifier(signCWT(t, tc.claims)), fqn), name+" token "+fqn)
+			assert.Equal(t, tc.want, permittedTo(t, pdp, testPEP, "publish", chainIdentifier(claimsEntity(t, "e0", chain)), fqn), name+" chain "+fqn)
+		}
+		assert.True(t, permittedTo(t, pdp, "arks-media", "read", tokenIdentifier(signCWT(t, tc.claims)), creatorCampaign), name+" still reads")
+	}
 }
 
 func TestCatalogPublish_PatronGetsNoPublish(t *testing.T) {
