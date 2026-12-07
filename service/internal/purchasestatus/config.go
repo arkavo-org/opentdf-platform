@@ -35,7 +35,8 @@ type Config struct {
 	// Timeout bounds each call; zero means 3 s. At most 5 s. The resolver's
 	// source deadline usually bounds it first.
 	Timeout time.Duration `mapstructure:"timeout" json:"timeout"`
-	// CacheTTL is how long a yes is reused, never past its expires_at; zero
+	// CacheTTL is how long an answer is reused: a yes never past its
+	// expires_at, and a no, so a new purchase applies within it; zero
 	// means 5 s. At most 5 s.
 	CacheTTL time.Duration `mapstructure:"cache_ttl" json:"cache_ttl"`
 }

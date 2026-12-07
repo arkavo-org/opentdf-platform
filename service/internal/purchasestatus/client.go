@@ -17,11 +17,16 @@ import (
 )
 
 const (
-	tokenPath        = "/oauth/token" //nolint:gosec // G101 false positive: an endpoint path, not a credential
-	defaultTimeout   = 3 * time.Second
-	defaultCacheTTL  = 5 * time.Second
-	maxBodyBytes     = 16 << 10
-	sweepThreshold   = 4096
+	tokenPath       = "/oauth/token" //nolint:gosec // G101 false positive: an endpoint path, not a credential
+	defaultTimeout  = 3 * time.Second
+	defaultCacheTTL = 5 * time.Second
+	maxBodyBytes    = 16 << 10
+	sweepThreshold  = 4096
+	// maxCacheEntries bounds the cache. A no is cached for any creator the
+	// request names, so without a bound a caller naming many creators could
+	// grow it for cache_ttl. When full of live answers, new answers are not
+	// remembered: the next lookup asks identity again.
+	maxCacheEntries  = 16384
 	bearerAuthPrefix = "Bearer "
 )
 
@@ -29,8 +34,10 @@ const (
 // unknown or deleted buyer or creator.
 var ErrNoPurchase = errors.New("no purchase")
 
-// Client asks identity whether a buyer holds access to a creator. Only a yes
-// is cached, for CacheTTL and never past its expires_at.
+// Client asks identity whether a buyer holds access to a creator. Both
+// answers are cached for CacheTTL: a yes never past its expires_at, and a no
+// so a non-buyer's reads do not each call identity, at the cost of a new
+// purchase taking up to CacheTTL to apply. Failures are never cached.
 type Client struct {
 	cfg      Config
 	http     *http.Client
@@ -39,7 +46,13 @@ type Client struct {
 	cacheTTL time.Duration
 
 	mu    sync.Mutex
-	cache map[string]time.Time // buyer + "/" + creator -> until
+	cache map[string]cached // buyer + "/" + creator
+}
+
+// cached is one remembered answer: a yes until until, or a no until until.
+type cached struct {
+	until time.Time
+	no    bool
 }
 
 // New validates cfg. The service CWT is minted on first use.
@@ -68,7 +81,7 @@ func New(cfg Config) (*Client, error) {
 		}, hc),
 		now:      time.Now,
 		cacheTTL: cacheTTL,
-		cache:    make(map[string]time.Time),
+		cache:    make(map[string]cached),
 	}, nil
 }
 
@@ -94,50 +107,57 @@ func (c *Client) Lookup(ctx context.Context, buyer, creator string) (time.Time, 
 		return time.Time{}, err
 	}
 	key := buyer + "/" + creator
-	if until, ok := c.cached(key); ok {
-		return until, nil
+	if hit, ok := c.cached(key); ok {
+		if hit.no {
+			return time.Time{}, ErrNoPurchase
+		}
+		return hit.until, nil
 	}
 	expires, err := c.fetch(ctx, buyer, creator)
+	now := c.now()
+	if errors.Is(err, ErrNoPurchase) || (err == nil && !expires.After(now)) {
+		c.store(key, cached{until: now.Add(c.cacheTTL), no: true}, now)
+		return time.Time{}, ErrNoPurchase
+	}
 	if err != nil {
 		return time.Time{}, err
-	}
-	now := c.now()
-	if !expires.After(now) {
-		return time.Time{}, ErrNoPurchase
 	}
 	until := now.Add(c.cacheTTL)
 	if expires.Before(until) {
 		until = expires
 	}
-	c.store(key, until, now)
+	c.store(key, cached{until: until}, now)
 	return until, nil
 }
 
-func (c *Client) cached(key string) (time.Time, bool) {
+func (c *Client) cached(key string) (cached, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	until, ok := c.cache[key]
+	hit, ok := c.cache[key]
 	if !ok {
-		return time.Time{}, false
+		return cached{}, false
 	}
-	if !c.now().Before(until) {
+	if !c.now().Before(hit.until) {
 		delete(c.cache, key)
-		return time.Time{}, false
+		return cached{}, false
 	}
-	return until, true
+	return hit, true
 }
 
-func (c *Client) store(key string, until, now time.Time) {
+func (c *Client) store(key string, answer cached, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.cache) >= sweepThreshold {
-		for k, u := range c.cache {
-			if !now.Before(u) {
+		for k, a := range c.cache {
+			if !now.Before(a.until) {
 				delete(c.cache, k)
 			}
 		}
 	}
-	c.cache[key] = until
+	if _, ok := c.cache[key]; !ok && len(c.cache) >= maxCacheEntries {
+		return
+	}
+	c.cache[key] = answer
 }
 
 type httpStatusError struct{ code int }

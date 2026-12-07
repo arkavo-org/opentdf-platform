@@ -91,7 +91,10 @@ func TestLookup_YesIsCachedNeverPastExpiry(t *testing.T) {
 	assert.Equal(t, now.Add(5*time.Second), until, "a long purchase is held for cache_ttl only")
 }
 
-func TestLookup_NoIsNeverCached(t *testing.T) {
+// A no is remembered for cache_ttl, so a non-buyer's reads don't each call
+// identity; a purchase made meanwhile applies once it lapses, at most
+// cache_ttl later.
+func TestLookup_NoIsCachedForCacheTTL(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	f := &fakeIdentity{status: http.StatusNotFound}
 	c := newClient(t, f, &now)
@@ -99,7 +102,43 @@ func TestLookup_NoIsNeverCached(t *testing.T) {
 		_, err := c.Lookup(t.Context(), buyer, creator)
 		require.ErrorIs(t, err, ErrNoPurchase)
 	}
+	assert.Equal(t, 1, f.lookups, "the second no comes from the cache")
+
+	// The buyer pays; the cached no still answers until cache_ttl (5 s) lapses.
+	f.status, f.body = http.StatusOK, fmt.Sprintf(`{"expires_at":%d}`, now.Unix()+3600)
+	now = now.Add(4999 * time.Millisecond)
+	_, err := c.Lookup(t.Context(), buyer, creator)
+	require.ErrorIs(t, err, ErrNoPurchase)
+	assert.Equal(t, 1, f.lookups)
+
+	now = now.Add(time.Millisecond)
+	_, err = c.Lookup(t.Context(), buyer, creator)
+	require.NoError(t, err, "the purchase applies at cache_ttl")
 	assert.Equal(t, 2, f.lookups)
+}
+
+func TestLookup_CacheIsBounded(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	f := &fakeIdentity{status: http.StatusNotFound}
+	c := newClient(t, f, &now)
+	for i := range maxCacheEntries {
+		c.store(fmt.Sprintf("b/%d", i), cached{until: now.Add(time.Minute), no: true}, now)
+	}
+	for range 2 {
+		_, err := c.Lookup(t.Context(), buyer, creator)
+		require.ErrorIs(t, err, ErrNoPurchase)
+	}
+	assert.Equal(t, 2, f.lookups, "a full cache remembers nothing new")
+	assert.Len(t, c.cache, maxCacheEntries)
+
+	// Once the live answers lapse, the sweep makes room again.
+	now = now.Add(time.Minute)
+	for range 2 {
+		_, err := c.Lookup(t.Context(), buyer, creator)
+		require.ErrorIs(t, err, ErrNoPurchase)
+	}
+	assert.Equal(t, 3, f.lookups)
+	assert.Len(t, c.cache, 1)
 }
 
 func TestLookup_FailsClosed(t *testing.T) {
@@ -116,7 +155,6 @@ func TestLookup_FailsClosed(t *testing.T) {
 		"null expires_at": {http.StatusOK, `{"expires_at":null}`},
 		"string":          {http.StatusOK, `{"expires_at":"1800000100"}`},
 		"trailing data":   {http.StatusOK, `{"expires_at":1800000100}{}`},
-		"already expired": {http.StatusOK, `{"expires_at":1800000000}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeIdentity{status: tc.status, body: tc.body}
@@ -128,6 +166,18 @@ func TestLookup_FailsClosed(t *testing.T) {
 			assert.Equal(t, 2, f.lookups, "nothing cached")
 		})
 	}
+}
+
+// An expires_at already past is identity's no: remembered like a 404.
+func TestLookup_AlreadyExpiredIsANo(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	f := &fakeIdentity{status: http.StatusOK, body: `{"expires_at":1800000000}`}
+	c := newClient(t, f, &now)
+	for range 2 {
+		_, err := c.Lookup(t.Context(), buyer, creator)
+		require.ErrorIs(t, err, ErrNoPurchase)
+	}
+	assert.Equal(t, 1, f.lookups)
 }
 
 func TestLookup_StaleTokenRetriedOnce(t *testing.T) {
