@@ -548,11 +548,19 @@ func isHyphenatedUUID(s string) bool {
 }
 
 // decodePolicy reads a request's policy body (base64 JSON). It touches no key
-// material. The policy uuid must be a hyphenated uuid, in either case.
+// material. The policy must be strict JSON (checkStrictPolicyJSON) and its
+// uuid a hyphenated uuid, in either case.
 func decodePolicy(body string) (*Policy, error) {
 	policy := &Policy{}
 	raw, err := base64.StdEncoding.DecodeString(body)
 	if err != nil {
+		return policy, err
+	}
+	if !json.Valid(raw) {
+		// Not JSON at all: keep encoding/json's own syntax error.
+		return policy, json.Unmarshal(raw, policy)
+	}
+	if err := checkStrictPolicyJSON(raw); err != nil {
 		return policy, err
 	}
 	var id struct {
