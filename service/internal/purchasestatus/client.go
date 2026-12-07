@@ -17,11 +17,16 @@ import (
 )
 
 const (
-	tokenPath        = "/oauth/token" //nolint:gosec // G101 false positive: an endpoint path, not a credential
-	defaultTimeout   = 3 * time.Second
-	defaultCacheTTL  = 5 * time.Second
-	maxBodyBytes     = 16 << 10
-	sweepThreshold   = 4096
+	tokenPath       = "/oauth/token" //nolint:gosec // G101 false positive: an endpoint path, not a credential
+	defaultTimeout  = 3 * time.Second
+	defaultCacheTTL = 5 * time.Second
+	maxBodyBytes    = 16 << 10
+	sweepThreshold  = 4096
+	// maxCacheEntries bounds the cache. A no is cached for any creator the
+	// request names, so without a bound a caller naming many creators could
+	// grow it for cache_ttl. When full of live answers, new answers are not
+	// remembered: the next lookup asks identity again.
+	maxCacheEntries  = 16384
 	bearerAuthPrefix = "Bearer "
 )
 
@@ -148,6 +153,9 @@ func (c *Client) store(key string, answer cached, now time.Time) {
 				delete(c.cache, k)
 			}
 		}
+	}
+	if _, ok := c.cache[key]; !ok && len(c.cache) >= maxCacheEntries {
+		return
 	}
 	c.cache[key] = answer
 }

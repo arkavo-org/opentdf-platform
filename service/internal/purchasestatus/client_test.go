@@ -117,6 +117,30 @@ func TestLookup_NoIsCachedForCacheTTL(t *testing.T) {
 	assert.Equal(t, 2, f.lookups)
 }
 
+func TestLookup_CacheIsBounded(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	f := &fakeIdentity{status: http.StatusNotFound}
+	c := newClient(t, f, &now)
+	for i := range maxCacheEntries {
+		c.store(fmt.Sprintf("b/%d", i), cached{until: now.Add(time.Minute), no: true}, now)
+	}
+	for range 2 {
+		_, err := c.Lookup(t.Context(), buyer, creator)
+		require.ErrorIs(t, err, ErrNoPurchase)
+	}
+	assert.Equal(t, 2, f.lookups, "a full cache remembers nothing new")
+	assert.Len(t, c.cache, maxCacheEntries)
+
+	// Once the live answers lapse, the sweep makes room again.
+	now = now.Add(time.Minute)
+	for range 2 {
+		_, err := c.Lookup(t.Context(), buyer, creator)
+		require.ErrorIs(t, err, ErrNoPurchase)
+	}
+	assert.Equal(t, 3, f.lookups)
+	assert.Len(t, c.cache, 1)
+}
+
 func TestLookup_FailsClosed(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	for name, tc := range map[string]struct {
