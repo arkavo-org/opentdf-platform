@@ -391,7 +391,7 @@ func TestTokenRoute_QueryCarriesRequestedResources(t *testing.T) {
 		&authzV2.Resource{Resource: &authzV2.Resource_RegisteredResourceValueFqn{RegisteredResourceValueFqn: "https://reg.example/reg_res/r/value/v"}},
 	)
 
-	assert.Equal(t, source.Query{Action: "read", Resources: []string{creatorCampaign, creatorSupporter}}, seen)
+	assert.Equal(t, source.Query{Resources: []string{creatorCampaign, creatorSupporter}}, seen, "no action: the request named none")
 }
 
 func TestTokenRoute_OneChainPerToken(t *testing.T) {

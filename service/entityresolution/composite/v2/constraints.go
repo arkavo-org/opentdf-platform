@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
 	arkavo "github.com/opentdf/platform/service/entityresolution/arkavo/v2"
 	"github.com/opentdf/platform/service/entityresolution/source"
@@ -86,7 +87,12 @@ func publishingGrant(g sealedGrant) bool {
 // loses publish and keeps its other actions. Any failure to ask counts as a
 // suspension. Other grants are never touched. Each withholding is logged and
 // audited.
-func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.Subject, grants []sealedGrant) []sealedGrant {
+//
+// arks is asked only when the decision's action is publish or unknown (empty,
+// as for an entitlements listing). For any other named action the publishing
+// grants are removed without asking: that decision cannot use them, and the
+// sealed evidence must not carry a publish arks never cleared.
+func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.Subject, grants []sealedGrant, action string) []sealedGrant {
 	if s.publishing == nil {
 		return grants
 	}
@@ -98,6 +104,9 @@ func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.S
 	}
 	if len(withheld) == 0 {
 		return grants
+	}
+	if action != "" && !strings.EqualFold(action, actionPublish) {
+		return withoutPublishing(grants)
 	}
 	sub, _ := subj.Claims["sub"].(string)
 	err := checkPublishing(ctx, s.publishing, sub)
@@ -147,6 +156,12 @@ func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.S
 		WithheldFQNs: withheld,
 	})
 
+	return withoutPublishing(grants)
+}
+
+// withoutPublishing drops every publishingDefinition value and removes publish
+// from every other grant, keeping its other actions.
+func withoutPublishing(grants []sealedGrant) []sealedGrant {
 	kept := make([]sealedGrant, 0, len(grants))
 	for _, g := range grants {
 		if !publishingGrant(g) {

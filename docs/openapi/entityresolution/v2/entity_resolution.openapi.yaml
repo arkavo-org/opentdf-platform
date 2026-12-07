@@ -223,6 +223,10 @@ components:
             $ref: '#/components/schemas/authorization.v2.Resource'
           title: resources
           description: resources to consider for direct entitlements (experimental)
+        action:
+          type: string
+          title: action
+          description: 'Arkavo fork: as on ResolveEntitiesRequest.'
       title: CreateEntityChainsFromTokensRequest
       additionalProperties: false
       description: Create an entity chain for each token (JWT) in the request.
@@ -309,6 +313,12 @@ components:
              CreateEntityChainsFromTokensRequest, so an entity chain resolves against
              them too (opentdf-platform#78). A high field number keeps clear of
              upstream's.
+        action:
+          type: string
+          title: action
+          description: |-
+            Arkavo fork: the decision's action name, so the ERS can skip work that
+             only an action needs (publish). Empty means unknown: treat as any action.
       title: ResolveEntitiesRequest
       required:
         - entities

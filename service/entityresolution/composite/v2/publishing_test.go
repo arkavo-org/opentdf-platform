@@ -156,7 +156,7 @@ func TestPublishing_CancelledContext(t *testing.T) {
 	subj := source.Subject{Claims: map[string]any{"sub": creatorSub}}
 	grants := []sealedGrant{{FQN: creatorCampaign}, {FQN: publishValue}}
 	var kept []sealedGrant
-	require.NotPanics(t, func() { kept = svc.withholdSuspendedPublishing(ctx, subj, grants) })
+	require.NotPanics(t, func() { kept = svc.withholdSuspendedPublishing(ctx, subj, grants, "") })
 	assert.Equal(t, []sealedGrant{{FQN: creatorCampaign}}, kept)
 	assert.Zero(t, hits.Load(), "a cancelled context never reaches arks")
 }

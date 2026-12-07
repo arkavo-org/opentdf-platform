@@ -179,13 +179,13 @@ func (p *JustInTimePDP) GetDecision(
 
 	switch entityIdentifier.GetIdentifier().(type) {
 	case *authzV2.EntityIdentifier_EntityChain:
-		resolved, err = p.resolveEntitiesFromEntityChain(ctx, entityIdentifier.GetEntityChain(), resources)
+		resolved, err = p.resolveEntitiesFromEntityChain(ctx, entityIdentifier.GetEntityChain(), resources, action.GetName())
 
 	case *authzV2.EntityIdentifier_Token:
-		resolved, err = p.resolveEntitiesFromToken(ctx, entityIdentifier.GetToken(), resources)
+		resolved, err = p.resolveEntitiesFromToken(ctx, entityIdentifier.GetToken(), resources, action.GetName())
 
 	case *authzV2.EntityIdentifier_WithRequestToken:
-		resolved, err = p.resolveEntitiesFromRequestToken(ctx, entityIdentifier.GetWithRequestToken(), resources)
+		resolved, err = p.resolveEntitiesFromRequestToken(ctx, entityIdentifier.GetWithRequestToken(), resources, action.GetName())
 
 	case *authzV2.EntityIdentifier_RegisteredResourceValueFqn:
 		regResValueFQN := strings.ToLower(entityIdentifier.GetRegisteredResourceValueFqn())
@@ -294,10 +294,10 @@ func (p *JustInTimePDP) GetEntitlements(
 
 	switch entityIdentifier.GetIdentifier().(type) {
 	case *authzV2.EntityIdentifier_EntityChain:
-		resolved, err = p.resolveEntitiesFromEntityChain(ctx, entityIdentifier.GetEntityChain(), nil)
+		resolved, err = p.resolveEntitiesFromEntityChain(ctx, entityIdentifier.GetEntityChain(), nil, "")
 
 	case *authzV2.EntityIdentifier_Token:
-		resolved, err = p.resolveEntitiesFromToken(ctx, entityIdentifier.GetToken(), []*authzV2.Resource{})
+		resolved, err = p.resolveEntitiesFromToken(ctx, entityIdentifier.GetToken(), []*authzV2.Resource{}, "")
 
 	case *authzV2.EntityIdentifier_RegisteredResourceValueFqn:
 		p.logger.DebugContext(ctx, "getting entitlements - resolving registered resource value FQN")
@@ -306,7 +306,7 @@ func (p *JustInTimePDP) GetEntitlements(
 		return p.pdp.GetEntitlementsRegisteredResource(ctx, regResValueFQN, withComprehensiveHierarchy)
 
 	case *authzV2.EntityIdentifier_WithRequestToken:
-		resolved, err = p.resolveEntitiesFromRequestToken(ctx, entityIdentifier.GetWithRequestToken(), []*authzV2.Resource{})
+		resolved, err = p.resolveEntitiesFromRequestToken(ctx, entityIdentifier.GetWithRequestToken(), []*authzV2.Resource{}, "")
 
 	default:
 		return nil, fmt.Errorf("entity type %T: %w", entityIdentifier.GetIdentifier(), ErrInvalidEntityType)
@@ -403,6 +403,7 @@ func (p *JustInTimePDP) resolveEntitiesFromEntityChain(
 	ctx context.Context,
 	entityChain *entity.EntityChain,
 	resources []*authzV2.Resource,
+	action string,
 ) (resolvedChain, error) {
 	p.logger.DebugContext(
 		ctx,
@@ -443,7 +444,7 @@ func (p *JustInTimePDP) resolveEntitiesFromEntityChain(
 		return resolvedChain{}, errors.New("no subject entities to resolve - all were environment entities and skipped")
 	}
 
-	ersResp, err := p.sdk.EntityResolutionV2.ResolveEntities(ctx, &entityresolutionV2.ResolveEntitiesRequest{Entities: entities, Resources: resources})
+	ersResp, err := p.sdk.EntityResolutionV2.ResolveEntities(ctx, &entityresolutionV2.ResolveEntitiesRequest{Entities: entities, Resources: resources, Action: action})
 	if err != nil {
 		return resolvedChain{}, fmt.Errorf("failed to resolve entities: %w", err)
 	}
@@ -489,10 +490,11 @@ func (p *JustInTimePDP) resolveEntitiesFromToken(
 	ctx context.Context,
 	token *entity.Token,
 	resources []*authzV2.Resource,
+	action string,
 ) (resolvedChain, error) {
 	// WARNING: do not log the token JWT, just its ID
 	p.logger.DebugContext(ctx, "resolving entities from token", slog.String("token_ephemeral_id", token.GetEphemeralId()))
-	ersResp, err := p.sdk.EntityResolutionV2.CreateEntityChainsFromTokens(ctx, &entityresolutionV2.CreateEntityChainsFromTokensRequest{Tokens: []*entity.Token{token}, Resources: resources})
+	ersResp, err := p.sdk.EntityResolutionV2.CreateEntityChainsFromTokens(ctx, &entityresolutionV2.CreateEntityChainsFromTokensRequest{Tokens: []*entity.Token{token}, Resources: resources, Action: action})
 	if err != nil {
 		return resolvedChain{}, fmt.Errorf("failed to create entity chains from token: %w", err)
 	}
@@ -500,7 +502,7 @@ func (p *JustInTimePDP) resolveEntitiesFromToken(
 	if len(entityChains) != 1 {
 		return resolvedChain{}, fmt.Errorf("received %d entity chains in ERS response but expected exactly 1", len(entityChains))
 	}
-	return p.resolveEntitiesFromEntityChain(ctx, entityChains[0], resources)
+	return p.resolveEntitiesFromEntityChain(ctx, entityChains[0], resources, action)
 }
 
 // resolveEntitiesFromRequestToken pulls the request token off the context where it has been set upstream
@@ -509,6 +511,7 @@ func (p *JustInTimePDP) resolveEntitiesFromRequestToken(
 	ctx context.Context,
 	withRequestToken *wrapperspb.BoolValue,
 	resources []*authzV2.Resource,
+	action string,
 ) (resolvedChain, error) {
 	if !withRequestToken.GetValue() {
 		return resolvedChain{}, ErrInvalidWithRequestTokenEntityIdentifier
@@ -522,7 +525,7 @@ func (p *JustInTimePDP) resolveEntitiesFromRequestToken(
 		EphemeralId: requestAuthTokenEphemeralID,
 	}
 
-	return p.resolveEntitiesFromToken(ctx, token, resources)
+	return p.resolveEntitiesFromToken(ctx, token, resources, action)
 }
 
 // narrowEntityEntitlements removes from each entity's entitlements the value

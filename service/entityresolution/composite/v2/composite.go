@@ -132,7 +132,7 @@ func (s *Service) CreateEntityChainsFromTokens(
 ) (*connect.Response[entityresolutionV2.CreateEntityChainsFromTokensResponse], error) {
 	ctx, span := s.Start(ctx, "CreateEntityChainsFromTokens")
 	defer span.End()
-	q := source.Query{Action: defaultAction, Resources: requestedFQNs(req.Msg.GetResources())}
+	q := source.Query{Action: req.Msg.GetAction(), Resources: requestedFQNs(req.Msg.GetResources())}
 	chains := make([]*entity.EntityChain, 0, len(req.Msg.GetTokens()))
 	for _, tok := range req.Msg.GetTokens() {
 		subject, err := s.subjectEntity(s.resolveToken(ctx, tok.GetJwt(), q))
@@ -194,7 +194,7 @@ func (s *Service) ResolveEntities(
 	// The resources the PDP is deciding, when it passed them (Arkavo fork
 	// field), let a PEP's claims chain resolve as a token does: the purchase
 	// source looks buyers up for them. Sealed evidence ignores them.
-	q := source.Query{Action: defaultAction, Resources: requestedFQNs(req.Msg.GetResources())}
+	q := source.Query{Action: req.Msg.GetAction(), Resources: requestedFQNs(req.Msg.GetResources())}
 	entries := make([]resolvedEntry, 0, len(req.Msg.GetEntities()))
 	for i, e := range req.Msg.GetEntities() {
 		id := ids[i]
@@ -520,7 +520,7 @@ func (s *Service) resolveSubject(ctx context.Context, subj source.Subject, q sou
 		}
 	}
 	s.requireCreatorForOwnPublish(merged)
-	ev.Grants = s.withholdSuspendedPublishing(ctx, subj, sortedGrants(merged))
+	ev.Grants = s.withholdSuspendedPublishing(ctx, subj, sortedGrants(merged), q.Action)
 	if notes.Person {
 		ev.Notes = notes
 	}
