@@ -20,8 +20,9 @@ type capability struct {
 	actions       []string
 	subjects      map[source.Kind]bool
 	pepAssertable bool
-	// ownValue: the source grants every person their own value (purchase,
-	// own-account), so its publish needs the creator entitlement too.
+	// ownValue: the source grants a person publish on their own value
+	// (purchase, own-account, a fixed source's publishers), so that publish
+	// needs the creator entitlement too.
 	ownValue bool
 }
 
@@ -32,7 +33,7 @@ func newCapability(sc SourceConfig) capability {
 		actions:       sc.Actions,
 		subjects:      map[source.Kind]bool{},
 		pepAssertable: sc.PEPAssertable,
-		ownValue:      sc.Type == typePurchase || sc.Type == typeOwnAccount,
+		ownValue:      sc.Type == typePurchase || sc.Type == typeOwnAccount || sc.Type == typeFixed,
 	}
 	for _, g := range sc.Grants {
 		if def, ok := definitionKey(g); ok {

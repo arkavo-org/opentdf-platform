@@ -39,6 +39,13 @@ var sourceFactories = map[string]func(SourceConfig) (source.Source, error){
 		}
 		return newPurchaseSource(sc.Grants[0], nil), nil
 	},
+	typeFixed: func(sc SourceConfig) (source.Source, error) {
+		opts, err := decodeFixedOptions(sc.Options)
+		if err != nil {
+			return nil, err
+		}
+		return newFixedSource(sc.Grants[0], opts), nil
+	},
 }
 
 // Register builds the composite resolver from the service config: it decodes

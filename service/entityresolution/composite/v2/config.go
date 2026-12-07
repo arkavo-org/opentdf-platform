@@ -91,7 +91,7 @@ type IssuerConfig struct {
 // SourceConfig configures one source and its capability.
 type SourceConfig struct {
 	ID string `mapstructure:"id"`
-	// Type is patreon-token, token-claims, purchase or own-account.
+	// Type is patreon-token, token-claims, purchase, own-account or fixed.
 	Type   string `mapstructure:"type"`
 	Issuer string `mapstructure:"issuer"`
 	// Grants are the attribute definition FQNs this source owns.
@@ -102,8 +102,9 @@ type SourceConfig struct {
 	Subjects      []source.Kind `mapstructure:"subjects"`
 	PEPAssertable bool          `mapstructure:"pep_assertable"`
 	PropertiesKey string        `mapstructure:"properties_key"`
-	// Options holds the type-specific keys: claim, and the patreon source's
-	// entitlements_namespace and infer_unknown_as_free.
+	// Options holds the type-specific keys: claim, the patreon source's
+	// entitlements_namespace and infer_unknown_as_free, and the fixed
+	// source's values and publishers.
 	Options map[string]any `mapstructure:",remain"`
 }
 
@@ -326,7 +327,7 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 
 func (sc SourceConfig) validate(issuers map[string]bool) error {
 	switch sc.Type {
-	case typePatreonToken, typeTokenClaims, typePurchase, typeOwnAccount:
+	case typePatreonToken, typeTokenClaims, typePurchase, typeOwnAccount, typeFixed:
 	case removedTypeDeviceClass:
 		return fmt.Errorf("type %q was removed: devices never grant; %s", sc.Type, movedToDeviceRules)
 	default:
@@ -385,6 +386,8 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 			return fmt.Errorf("%s is granted by a purchase source, not own-account", purchaseDefinition)
 		}
 		return sc.validateOwnAccount("own-account")
+	case typeFixed:
+		return sc.validateFixed(owned)
 	}
 	return nil
 }
