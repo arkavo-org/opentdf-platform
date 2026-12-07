@@ -125,6 +125,19 @@ attributes:
   # the creator suspended. With purchase_lookup set, a buyer gets read on a
   # creator's value while identity says their purchase is live. Never combine
   # it with the campaign or creator attributes on one TDF.
+  # Content categories an on-device assessment found (opentdf-platform#58):
+  # none for a clean recording, else each category present. ALL_OF: a viewer
+  # needs every category the recording carries. Granted only by the composite's
+  # fixed `content-category` source (read, every trusted person, for now).
+  - namespace: arkavo.net
+    name: content-category
+    rule: allOf
+    grants:
+      - id: kas-arkavo
+    values:
+      - value: none
+      - value: nudity
+      - value: violence
   # The official account's catalog value, official/value/<account id>
   # (lowercase): every signed-in person reads it, granted by a fixed source,
   # its only grantor; the account itself also publishes under it.

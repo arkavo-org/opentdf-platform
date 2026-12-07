@@ -770,6 +770,20 @@ While `constraints.publishing_status` withholds a creator, every grant carrying 
         pep_assertable: true
 ```
 
+**Content categories (fixed).** A recording assessed on the creator's device carries `https://arkavo.net/attr/content-category/value/<category>` for each category found, or `none` when clean (opentdf-platform#58). The policy declares `content-category` with rule `allOf` and values `none`, `nudity` and `violence`, so a viewer needs every category the recording carries, ANDed with its audience (campaign, creator, purchase or official). A read-only `fixed` source grants the values; today every trusted person gets all three. Categories never open content alone. To gate by age later, narrow the source's `values` to `none` and grant `nudity` and `violence` from an age entitlement through another source; recordings need no change. An unheld category reads `denied`.
+
+```yaml
+      - id: content-category
+        type: fixed
+        issuer: https://identity.arkavo.net
+        grants:
+          - https://arkavo.net/attr/content-category
+        values: [none, nudity, violence]
+        actions: [read]
+        subjects: [person]
+        pep_assertable: true
+```
+
 **Sold content (purchase).** Content a viewer buys time-limited access to, outside Patreon, is sealed to `https://arkavo.net/attr/purchase/value/<creator account id>` (opentdf-platform#78), the creator's bare lowercase account UUID. The policy declares `purchase` with no values, as for `creator`. A `purchase` source owning it grants a person their own value, built from the token's `arkavo_account_id` when that is a canonical UUID: the own-account rule, by which a creator opens and publishes what they sell. As for `own-account`, `publish` is granted only alongside `arkavo-creator/value/publish`. Its `grants` must be exactly the `purchase` definition, its `actions` only `read` and `publish`, its `subjects` only `person`, and it reads no options; agents, devices and subjects with no trust get nothing. While `constraints.publishing_status` is set and arks does not answer that the creator is not suspended, the own value loses `publish` and keeps `read`, as `arkavo-creator` values are dropped. With `purchase_lookup` set, the source also grants **buyers** `read` (never `publish`) on each other value of `purchase` among the decision's requested resources, when identity answers `GET /accounts/<buyer>/purchases/<creator>` with 200 `{"expires_at": <unix seconds>}`. A 404 or any failure grants nothing; only a yes is cached, for at most `cache_ttl` (default and maximum 5 s) and never past `expires_at`, and the grant itself expires then too, so a refund or expiry takes effect within about 5 s, sealed evidence included. At most 16 creators are looked up per decision, under the source deadline less 25 ms, so a slow identity denies the buyer but keeps the creator's own value. `GetDecision` passes its resources to the ERS on the token route and, in this fork, on the entity-chain route too (`ResolveEntitiesRequest.resources`), so the catalog node's claims chain and the KAS's token decide a buyer alike; `GetEntitlements` carries none, so it lists no bought values. The client must be on identity's `ENTITY_CLIENT_IDS` or `ADMIN_CLIENT_IDS`.
 
 ```yaml
