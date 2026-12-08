@@ -1,6 +1,7 @@
 package access
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -69,14 +70,28 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
+// checkErr is the error half of TakedownList.Check.
+func checkErr(list *TakedownList, policyUUID string) error {
+	_, err := list.Check(policyUUID)
+	return err
+}
+
 // takedownKAS is releasingProvider that can also reach an always-permitting
 // authorization service, so policies with data attributes are released too.
 func takedownKAS(t *testing.T) *Provider {
 	t.Helper()
-	p, _, _ := releasingProvider(t)
+	p, _ := takedownKASAudited(t)
+	return p
+}
+
+// takedownKASAudited is takedownKAS with its log buffer, which holds the
+// audit records.
+func takedownKASAudited(t *testing.T) (*Provider, *bytes.Buffer) {
+	t.Helper()
+	p, _, buf := releasingProvider(t)
 	p.SDK = &otdf.SDK{AuthorizationV2: &permittingAuthz{}}
 	p.Tracer = noop.NewTracerProvider().Tracer("")
-	return p
+	return p, buf
 }
 
 // withLoadedTakedowns turns takedowns on for p with ids already loaded.
@@ -209,8 +224,8 @@ func TestTakedowns_RefreshFailureKeepsLastListAndAlarms(t *testing.T) {
 	store.set([]string{a}, errors.New("throttled"))
 	clock.advance(30 * time.Second)
 	require.Error(t, list.Refresh(t.Context()))
-	require.Error(t, list.Check(a))
-	require.Error(t, list.Check(b), "a lifted takedown stays until a refresh succeeds")
+	require.Error(t, checkErr(list, a))
+	require.Error(t, checkErr(list, b), "a lifted takedown stays until a refresh succeeds")
 	assert.Contains(t, buf.String(), takedownRefreshFailedMessage)
 	assert.NotContains(t, buf.String(), takedownStaleMessage, "not stale yet")
 
@@ -221,8 +236,8 @@ func TestTakedowns_RefreshFailureKeepsLastListAndAlarms(t *testing.T) {
 
 	store.set([]string{a}, nil)
 	require.NoError(t, list.Refresh(t.Context()))
-	require.Error(t, list.Check(a))
-	require.NoError(t, list.Check(b), "a successful refresh removes the lifted takedown")
+	require.Error(t, checkErr(list, a))
+	require.NoError(t, checkErr(list, b), "a successful refresh removes the lifted takedown")
 }
 
 func TestTakedowns_StaleAlarmBeforeFirstLoad(t *testing.T) {
@@ -242,7 +257,7 @@ func TestTakedowns_MalformedUUIDsSkipped(t *testing.T) {
 	store := &fakeTakedownStore{ids: []string{good, strings.ToUpper(uuid.New().String()), "not-a-uuid", ""}}
 	list := NewTakedownList(store, TakedownsConfig{Table: "t"}, log)
 	require.NoError(t, list.Refresh(t.Context()))
-	require.Error(t, list.Check(good))
+	require.Error(t, checkErr(list, good))
 	assert.Equal(t, 1, strings.Count(buf.String(), "malformed policy uuids"), "logged once per refresh")
 	assert.Contains(t, buf.String(), `"skipped":3`)
 }
@@ -305,7 +320,7 @@ func TestTakedowns_OnBuildsStoreInBackground(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(list.Stop)
 	require.Eventually(t, list.Loaded, 15*time.Second, 20*time.Millisecond, "a failed store build is retried")
-	require.Error(t, p.takedowns.Check(down.String()))
+	require.Error(t, checkErr(p.takedowns, down.String()))
 }
 
 // v1SRT is the legacy single-object request for req's one KAO, as a signed
@@ -549,4 +564,109 @@ func TestDecodeKASConfig_Takedowns(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, time.Second, cfg.Takedowns.RefreshInterval())
 	})
+}
+
+// rewrapAuditRecords returns the rewrap audit records in buf.
+func rewrapAuditRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &rec))
+		if rec["msg"] != string(audit.VerbRewrap) {
+			continue
+		}
+		a, ok := rec["audit"].(map[string]any)
+		require.True(t, ok)
+		out = append(out, a)
+	}
+	return out
+}
+
+// auditFields is a rewrap audit record's result, object id and metadata.
+func auditFields(t *testing.T, rec map[string]any) (string, string, map[string]any) {
+	t.Helper()
+	action, ok := rec["action"].(map[string]any)
+	require.True(t, ok)
+	object, ok := rec["object"].(map[string]any)
+	require.True(t, ok)
+	meta, ok := rec["eventMetaData"].(map[string]any)
+	require.True(t, ok)
+	result, _ := action["result"].(string)
+	id, _ := object["id"].(string)
+	return result, id, meta
+}
+
+func TestRefusalsAreAudited(t *testing.T) {
+	down, released := uuid.New(), uuid.New()
+	for _, tc := range []struct {
+		name   string
+		setup  func(t *testing.T, p *Provider)
+		policy uuid.UUID
+		body   []byte
+		reason string
+	}{
+		{"content_removed", func(t *testing.T, p *Provider) { withLoadedTakedowns(t, p, down.String()) }, down, ordinaryPolicy(down), errWordContentRemoved},
+		{"licensed_playback_only", func(*testing.T, *Provider) {}, down, componentsPolicy(down, "[]"), errWordLicensedPlaybackOnly},
+		{"takedowns_unavailable", func(_ *testing.T, p *Provider) {
+			p.takedowns = NewTakedownList(&fakeTakedownStore{}, TakedownsConfig{Table: "t"}, p.Logger)
+		}, down, ordinaryPolicy(down), errWordTakedownsUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, buf := takedownKASAudited(t)
+			tc.setup(t, p)
+			refusedReq := requestWithBody(t, tc.body, "p-refused", "kao-r1", "kao-r2")
+			reqs := []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{refusedReq}
+			if tc.reason != errWordTakedownsUnavailable {
+				reqs = append(reqs, requestWithBody(t, ordinaryPolicy(released), "p-released", "kao-ok"))
+			}
+			results := rewrapAudited(t, p, "user-1", reqs)
+			assertRefused(t, results, "p-refused", 2, connect.CodeOf(results["p-refused"]["kao-r1"].Error), tc.reason)
+
+			refusals := map[string]map[string]any{}
+			successes := 0
+			for _, rec := range rewrapAuditRecords(t, buf) {
+				result, id, meta := auditFields(t, rec)
+				switch result {
+				case audit.ActionResultError.String():
+					assert.Equal(t, tc.policy.String(), id, "the record names the policy uuid")
+					kaoID, _ := meta["keyAccessObjectID"].(string)
+					refusals[kaoID] = meta
+				case audit.ActionResultSuccess.String():
+					successes++
+					assert.Equal(t, released.String(), id)
+					assert.NotContains(t, meta, "reason")
+					assert.NotContains(t, meta, "keyAccessObjectID")
+				}
+			}
+			require.Len(t, refusals, 2, "one record per refused key access object")
+			for i, kao := range refusedReq.GetKeyAccessObjects() {
+				meta, ok := refusals[kao.GetKeyAccessObjectId()]
+				require.True(t, ok, i)
+				assert.Equal(t, tc.reason, meta["reason"])
+				assert.Equal(t, kasTestKID, meta["keyID"])
+				assert.Equal(t, "tdf3", meta["tdfFormat"])
+				assert.Equal(t, kao.GetKeyAccessObject().GetPolicyBinding().GetHash(), meta["policyBinding"])
+				assert.ElementsMatch(t, []string{"keyID", "policyBinding", "tdfFormat", "algorithm", "reason", "keyAccessObjectID"}, keys(meta),
+					"no other fields, so no key material")
+			}
+			if tc.reason == errWordTakedownsUnavailable {
+				assert.Equal(t, 0, successes)
+			} else {
+				assert.Equal(t, 1, successes, "a released object keeps its success record")
+				assertReleased(t, results, "p-released", 1)
+			}
+		})
+	}
+}
+
+func keys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }

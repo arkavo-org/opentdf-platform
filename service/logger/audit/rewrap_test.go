@@ -93,3 +93,32 @@ func TestCreateRewrapAuditEventHappyPath(t *testing.T) {
 
 	validateRecentEventTimestamp(t, event)
 }
+
+func TestCreateRewrapAuditEventWithReason(t *testing.T) {
+	event, err := CreateRewrapAuditEvent(createTestContext(t), RewrapAuditEventParams{
+		Policy:            KasPolicy{UUID: uuid.New()},
+		TDFFormat:         TestTDFFormat,
+		Algorithm:         TestAlgorithm,
+		PolicyBinding:     TestPolicyBinding,
+		KeyID:             "r1",
+		Reason:            "content_removed",
+		KeyAccessObjectID: "kao-1",
+	})
+	if err != nil {
+		t.Fatalf("error creating rewrap audit event: %v", err)
+	}
+	want := auditEventMetadata{
+		"keyID":             "r1",
+		"policyBinding":     TestPolicyBinding,
+		"tdfFormat":         TestTDFFormat,
+		"algorithm":         TestAlgorithm,
+		"reason":            "content_removed",
+		"keyAccessObjectID": "kao-1",
+	}
+	if !reflect.DeepEqual(event.EventMetaData, want) {
+		t.Fatalf("event metadata did not match expected: got %+v, want %+v", event.EventMetaData, want)
+	}
+	if event.Action.Result != ActionResultError {
+		t.Fatalf("want an error result, got %v", event.Action.Result)
+	}
+}

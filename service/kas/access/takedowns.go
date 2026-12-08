@@ -127,16 +127,16 @@ func newTakedownList(store TakedownStore, cfg TakedownsConfig, log *logger.Logge
 
 // Check returns nil when policyUUID may be released, err403 content_removed
 // when it is taken down, and err503 takedowns_unavailable when the list has
-// never loaded. policyUUID is compared lowercase.
-func (t *TakedownList) Check(policyUUID string) error {
+// never loaded, each with its reason word. policyUUID is compared lowercase.
+func (t *TakedownList) Check(policyUUID string) (string, error) {
 	set := t.set.Load()
 	if set == nil {
-		return err503(errWordTakedownsUnavailable)
+		return errWordTakedownsUnavailable, err503(errWordTakedownsUnavailable)
 	}
 	if _, ok := (*set)[strings.ToLower(policyUUID)]; ok {
-		return err403(errWordContentRemoved)
+		return errWordContentRemoved, err403(errWordContentRemoved)
 	}
-	return nil
+	return "", nil
 }
 
 // Loaded reports whether the list has loaded at least once.
@@ -290,13 +290,14 @@ func (p *Provider) StartTakedowns(ctx context.Context, cfg TakedownsConfig) (*Ta
 
 // checkReleasable runs the release checks that need the verified policy: a
 // policy reserved for the licensed media key server, then the takedown list
-// (when on). It returns the per-object error, or nil.
-func (p *Provider) checkReleasable(policy *Policy) error {
+// (when on). It returns the reason word for the audit record and the
+// per-object error, or "" and nil.
+func (p *Provider) checkReleasable(policy *Policy) (string, error) {
 	if policy.reservedForLicensedKeyServer {
-		return err403(errWordLicensedPlaybackOnly)
+		return errWordLicensedPlaybackOnly, err403(errWordLicensedPlaybackOnly)
 	}
 	if p.takedowns != nil {
 		return p.takedowns.Check(policy.UUID.String())
 	}
-	return nil
+	return "", nil
 }

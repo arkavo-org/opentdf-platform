@@ -60,7 +60,7 @@ func (p *Provider) refuseRequest(ctx context.Context, results policyKAOResults, 
 		}
 		p.Logger.Audit.RewrapFailure(ctx, audit.RewrapAuditEventParams{
 			Policy:        kasPolicy,
-			TDFFormat:     "tdf3",
+			TDFFormat:     auditTDFFormat,
 			Algorithm:     req.GetAlgorithm(),
 			PolicyBinding: kao.GetKeyAccessObject().GetPolicyBinding().GetHash(),
 			KeyID:         kao.GetKeyAccessObject().GetKid(),

@@ -502,6 +502,8 @@ The list is the table's items whose `state` is `active`, keyed by `policyUuid` (
 
 Independently of the table, keys reserved for the licensed media key server are not released by key rewrap: such a key access object fails with `licensed_playback_only` (permission denied).
 
+Each of these refusals (`content_removed`, `takedowns_unavailable`, `licensed_playback_only`) is written as a rewrap audit record with result `error`, like an access denial. The record's object id is the policy uuid, and its `eventMetaData` adds `reason` (the refusal word) and `keyAccessObjectID` to the usual `keyID`, `policyBinding`, `tdfFormat` and `algorithm`.
+
 #### Rewrap checks
 
 A program that starts the platform can add checks that the KAS runs on every rewrap request after the caller is authenticated and before any key is unwrapped, so before any KMS call: for example exfiltration volume, fraud signals or per-caller rate limits. A check implements `access.RewrapCheck` and is passed with `server.WithKASRewrapChecks(...)`. It sees the caller's `sub` and client id, the client public key, the policies and key access objects asked for, their counts, the peer address and the request headers. Checks run in order and the first refusal stops the request: `access.RefuseRewrap(reason)` answers `permission denied` ("forbidden", the reason is only logged), a `*connect.Error` is returned as it is (for example `resource exhausted` for a rate limit), and any other error fails the request closed with an internal error. No check is registered by default.
