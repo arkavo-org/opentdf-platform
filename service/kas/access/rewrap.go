@@ -572,7 +572,35 @@ func decodePolicy(body string) (*Policy, error) {
 	if !isHyphenatedUUID(id.UUID) {
 		return policy, errPolicyUUIDShape
 	}
-	return policy, json.Unmarshal(raw, policy)
+	reserved, err := hasReservedPolicyMember(raw)
+	if err != nil {
+		return policy, err
+	}
+	if err := json.Unmarshal(raw, policy); err != nil {
+		return policy, err
+	}
+	policy.reservedForLicensedKeyServer = reserved
+	return policy, nil
+}
+
+// reservedPolicyMember marks a policy whose keys are reserved for the
+// licensed media key server; key rewrap does not release them.
+const reservedPolicyMember = "arkavo:components"
+
+// hasReservedPolicyMember reports whether the top level of raw, which has
+// passed checkStrictPolicyJSON (an object, no repeated members), has a member
+// named reservedPolicyMember, compared ignoring case.
+func hasReservedPolicyMember(raw []byte) (bool, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return false, err
+	}
+	for name := range top {
+		if strings.EqualFold(name, reservedPolicyMember) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func getEntityInfo(ctx context.Context, logger *logger.Logger) (*entityInfo, error) {
@@ -598,6 +626,9 @@ func getEntityInfo(ctx context.Context, logger *logger.Logger) (*entityInfo, err
 
 	return info, nil
 }
+
+// auditTDFFormat is the tdfFormat of every rewrap audit record.
+const auditTDFFormat = "tdf3"
 
 func failedKAORewrapWithObligations(res map[string]kaoResult, kao *kaspb.UnsignedRewrapRequest_WithKeyAccessObject, err error, requiredObligations []string) {
 	res[kao.GetKeyAccessObjectId()] = kaoResult{
@@ -965,6 +996,28 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 			continue
 		}
 
+		// The policy is now the one this KAO is bound to: apply the release
+		// checks to it before the access decision.
+		if reason, err := p.checkReleasable(policy); err != nil {
+			p.Logger.WarnContext(
+				ctx, "rewrap refused for policy",
+				slog.String("kao_id", kao.GetKeyAccessObjectId()),
+				slog.String("policy_uuid", policy.UUID.String()),
+				slog.String("reason", reason),
+			)
+			p.Logger.Audit.RewrapFailure(ctx, audit.RewrapAuditEventParams{
+				Policy:            ConvertToAuditKasPolicy(*policy),
+				TDFFormat:         auditTDFFormat,
+				Algorithm:         req.GetAlgorithm(),
+				PolicyBinding:     kao.GetKeyAccessObject().GetPolicyBinding().GetHash(),
+				KeyID:             kao.GetKeyAccessObject().GetKid(),
+				Reason:            reason,
+				KeyAccessObjectID: kao.GetKeyAccessObjectId(),
+			})
+			failedKAORewrap(results, kao, err)
+			continue
+		}
+
 		results[kao.GetKeyAccessObjectId()] = kaoResult{
 			ID:  kao.GetKeyAccessObjectId(),
 			DEK: dek,
@@ -1174,7 +1227,7 @@ func (p *Provider) tdf3Rewrap(ctx context.Context, requests []*kaspb.UnsignedRew
 			auditEventParams := audit.RewrapAuditEventParams{
 				Policy:        kasPolicy,
 				IsSuccess:     access,
-				TDFFormat:     "tdf3",
+				TDFFormat:     auditTDFFormat,
 				Algorithm:     req.GetAlgorithm(),
 				PolicyBinding: policyBinding,
 				KeyID:         kao.GetKeyAccessObject().GetKid(),

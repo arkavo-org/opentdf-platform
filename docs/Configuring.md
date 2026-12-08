@@ -475,10 +475,34 @@ Environment Variable: `OPENTDF_SERVICES_KAS_KEYRING='[{"kid":"k1","alg":"rsa:204
 | `root_key`               | Key needed when new key_management functionality is enabled.                    |          |
 | `enforce_dissem`         | Enforce each policy's `dissem` list against the requester's token `sub`, for every caller. See below. | `false`  |
 | `max_mlkem_kaos_per_request` | Most `mlkem-wrapped` key access objects one rewrap request may carry, summed across its policies. `0` means the default; negative stops the server at startup. See below. | `128` |
+| `takedowns.table`        | DynamoDB table of taken-down policy uuids. Empty or absent turns takedowns off. See [Takedowns](#takedowns). |          |
+| `takedowns.region`       | AWS region of the table. Empty uses the AWS default configuration.              |          |
+| `takedowns.refresh`      | How often the list is reloaded; at least `1s`. A number without a unit is refused. | `30s`    |
+| `takedowns.stale_alarm`  | Age of the last successful load past which each failed reload logs an error; at least `1s`. | `300s`   |
 
 `enforce_dissem` (environment variable `OPENTDF_SERVICES_KAS_ENFORCE_DISSEM`, which takes effect only when the key is present in the YAML file; the environment value must be `true` or `false`, and anything else stops the server at startup): when `true`, a policy whose `dissem` list is non-empty is released only when the list names the requesting entity's identifier, the verified access token's `sub`, exactly (case-sensitive, no trimming). An empty list, or no list, leaves the decision to ABAC alone, and the ABAC decision is always still required. A requester outside the list gets `forbidden` for every key access object of that policy, like an ABAC denial. When `false` (the default) the KAS keeps upstream's behaviour: `dissem` is logged as not enforced and ignored. Before enabling it, check which identifiers your TDFs put in `dissem`: a TDF that lists something other than its readers' token `sub` (a group name, an email address) becomes unreadable to them.
 
 `max_mlkem_kaos_per_request` (environment variable `OPENTDF_SERVICES_KAS_MAX_MLKEM_KAOS_PER_REQUEST`, which takes effect only when the key is present in the YAML file; the value must be a decimal integer, and anything else stops the server at startup): each `mlkem-wrapped` key access object can cost a billed KMS `Decapsulate` call, made before the policy binding and access decision are checked, so this bounds what one request can spend. It does not limit how many requests a caller makes; add a rewrap check for that. Clients that split bulk rewraps (OpenTDFKit 6.0.1 sends at most 8 per request) are unaffected; the cap matters for clients that send a whole catalog in one request.
+
+#### Takedowns
+
+```yaml
+services:
+  kas:
+    takedowns:
+      table: prod-moderation-takedowns   # empty or absent: off
+      region: us-east-1                  # optional
+      refresh: 30s
+      stale_alarm: 300s
+```
+
+With a table configured, key rewrap refuses to release a key whose policy uuid has been taken down. The check runs for each key access object after its policy binding is verified and before the access decision, on the uuid of that verified policy, compared in lowercase. A refused key access object fails on its own with `content_removed` (permission denied); other key access objects and policies in the same request are unaffected. A legacy single-object request is answered with that error, as for a denial.
+
+The list is the table's items whose `state` is `active`, keyed by `policyUuid` (a lowercase hyphenated uuid; other values are skipped and logged). The KAS reads it with a filtered `Scan` that projects only `policyUuid` and `state`, so its AWS identity needs only `dynamodb:Scan` on that table, using the default AWS credential chain. The list is loaded in the background at startup and reloaded every `refresh`. A failed reload keeps the last list and logs a warning; once the last successful load is older than `stale_alarm`, each failure also logs the error `takedown list stale`. Startup does not wait for the first load, but until it succeeds every key access object is refused with `takedowns_unavailable` (unavailable, retryable). With no table, there is no check and no AWS client. The block is read at startup; changing it needs a restart.
+
+Independently of the table, keys reserved for the licensed media key server are not released by key rewrap: such a key access object fails with `licensed_playback_only` (permission denied).
+
+Each of these refusals (`content_removed`, `takedowns_unavailable`, `licensed_playback_only`) is written as a rewrap audit record with result `error`, like an access denial. The record's object id is the policy uuid, and its `eventMetaData` adds `reason` (the refusal word) and `keyAccessObjectID` to the usual `keyID`, `policyBinding`, `tdfFormat` and `algorithm`.
 
 #### Rewrap checks
 

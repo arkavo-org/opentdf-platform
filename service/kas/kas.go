@@ -50,7 +50,8 @@ func NewRegistration(opts ...Option) *serviceregistry.Service[kasconnect.AccessS
 		opt(p)
 	}
 	onConfigUpdate := OnConfigUpdate(p)
-	return &serviceregistry.Service[kasconnect.AccessServiceHandler]{
+	var takedowns *access.TakedownList
+	svc := &serviceregistry.Service[kasconnect.AccessServiceHandler]{
 		ServiceOptions: serviceregistry.ServiceOptions[kasconnect.AccessServiceHandler]{
 			Namespace:      "kas",
 			ServiceDesc:    &kaspb.AccessService_ServiceDesc,
@@ -128,6 +129,8 @@ func NewRegistration(opts ...Option) *serviceregistry.Service[kasconnect.AccessS
 
 				srp.Logger.Debug("kas config", slog.Any("config", kasCfg))
 
+				takedowns = startTakedowns(p, kasCfg.Takedowns, srp.Logger)
+
 				if err := srp.RegisterReadinessCheck("kas", p.IsReady); err != nil {
 					srp.Logger.Error("failed to register kas readiness check", slog.String("error", err.Error()))
 				}
@@ -140,6 +143,36 @@ func NewRegistration(opts ...Option) *serviceregistry.Service[kasconnect.AccessS
 			},
 		},
 	}
+	svc.Close = func() {
+		if takedowns != nil {
+			takedowns.Stop()
+		}
+	}
+	return svc
+}
+
+// startTakedowns starts the takedown list when a table is configured and
+// logs whether takedowns are on. It never blocks startup: the first load
+// runs in the background, and until it succeeds rewrap refuses every key
+// access object.
+func startTakedowns(p *access.Provider, cfg access.TakedownsConfig, l *logger.Logger) *access.TakedownList {
+	if !cfg.Enabled() {
+		l.Info("kas takedowns off")
+		return nil
+	}
+	list, err := p.StartTakedowns(context.Background(), cfg)
+	if err != nil {
+		l.Error("kas takedowns failed to start", slog.Any("error", err))
+		return nil
+	}
+	l.Info(
+		"kas takedowns on",
+		slog.String("table", cfg.Table),
+		slog.String("region", cfg.Region),
+		slog.Duration("refresh", cfg.RefreshInterval()),
+		slog.Duration("stale_alarm", cfg.StaleAlarmAfter()),
+	)
+	return list
 }
 
 // registerKASWellKnown publishes a "kas" namespace in the platform's

@@ -26,6 +26,12 @@ type RewrapAuditEventParams struct {
 	Algorithm     string
 	PolicyBinding string
 	KeyID         string
+	// Reason names why a rewrap was refused, for refusals that have one.
+	// Omitted from the record when empty.
+	Reason string
+	// KeyAccessObjectID is the request's id for the key access object.
+	// Omitted from the record when empty.
+	KeyAccessObjectID string
 }
 
 func CreateRewrapAuditEvent(ctx context.Context, params RewrapAuditEventParams) (*EventObject, error) {
@@ -40,6 +46,19 @@ func CreateRewrapAuditEvent(ctx context.Context, params RewrapAuditEventParams) 
 	attrFQNS := make([]string, len(params.Policy.Body.DataAttributes))
 	for i, attr := range params.Policy.Body.DataAttributes {
 		attrFQNS[i] = attr.URI
+	}
+
+	metadata := auditEventMetadata{
+		"keyID":         params.KeyID,
+		"policyBinding": params.PolicyBinding,
+		"tdfFormat":     params.TDFFormat,
+		"algorithm":     params.Algorithm,
+	}
+	if params.Reason != "" {
+		metadata["reason"] = params.Reason
+	}
+	if params.KeyAccessObjectID != "" {
+		metadata["keyAccessObjectID"] = params.KeyAccessObjectID
 	}
 
 	return &EventObject{
@@ -60,12 +79,7 @@ func CreateRewrapAuditEvent(ctx context.Context, params RewrapAuditEventParams) 
 			ID:         auditDataFromContext.ActorID,
 			Attributes: make([]any, 0),
 		},
-		EventMetaData: auditEventMetadata{
-			"keyID":         params.KeyID,
-			"policyBinding": params.PolicyBinding,
-			"tdfFormat":     params.TDFFormat,
-			"algorithm":     params.Algorithm,
-		},
+		EventMetaData: metadata,
 		ClientInfo: eventClientInfo{
 			Platform:  "kas",
 			UserAgent: auditDataFromContext.UserAgent,
