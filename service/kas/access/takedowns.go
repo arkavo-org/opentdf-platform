@@ -149,6 +149,10 @@ func (t *TakedownList) Refresh(ctx context.Context) error {
 	defer cancel()
 	ids, err := t.store.ScanActive(scanCtx)
 	if err != nil {
+		if ctx.Err() != nil {
+			// Stopping: the scan was cancelled, not failed. Nothing to report.
+			return err
+		}
 		t.logFailure(ctx, err)
 		return err
 	}

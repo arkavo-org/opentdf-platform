@@ -282,6 +282,33 @@ func TestTakedowns_StartAndStop(t *testing.T) {
 	assert.Equal(t, n, store.scans.Load(), "no refresh after Stop")
 }
 
+// blockingTakedownStore holds every scan until its context ends.
+type blockingTakedownStore struct{ started chan struct{} }
+
+func (b *blockingTakedownStore) ScanActive(ctx context.Context) ([]string, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestTakedowns_StopDuringScanLogsNoFailure(t *testing.T) {
+	log, buf := newBufferLogger()
+	store := &blockingTakedownStore{started: make(chan struct{}, 1)}
+	list := NewTakedownList(store, TakedownsConfig{Table: "t", Refresh: time.Second, StaleAlarm: time.Nanosecond}, log)
+	list.Start(t.Context())
+	select {
+	case <-store.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scan did not start")
+	}
+	list.Stop()
+	assert.NotContains(t, buf.String(), takedownRefreshFailedMessage)
+	assert.NotContains(t, buf.String(), takedownStaleMessage)
+}
+
 func TestTakedowns_OffCreatesNothing(t *testing.T) {
 	var built atomic.Int32
 	orig := newTakedownStore
