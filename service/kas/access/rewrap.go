@@ -572,7 +572,35 @@ func decodePolicy(body string) (*Policy, error) {
 	if !isHyphenatedUUID(id.UUID) {
 		return policy, errPolicyUUIDShape
 	}
-	return policy, json.Unmarshal(raw, policy)
+	reserved, err := hasReservedPolicyMember(raw)
+	if err != nil {
+		return policy, err
+	}
+	if err := json.Unmarshal(raw, policy); err != nil {
+		return policy, err
+	}
+	policy.reservedForLicensedKeyServer = reserved
+	return policy, nil
+}
+
+// reservedPolicyMember marks a policy whose keys are reserved for the
+// licensed media key server; key rewrap does not release them.
+const reservedPolicyMember = "arkavo:components"
+
+// hasReservedPolicyMember reports whether the top level of raw, which has
+// passed checkStrictPolicyJSON (an object, no repeated members), has a member
+// named reservedPolicyMember, compared ignoring case.
+func hasReservedPolicyMember(raw []byte) (bool, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return false, err
+	}
+	for name := range top {
+		if strings.EqualFold(name, reservedPolicyMember) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func getEntityInfo(ctx context.Context, logger *logger.Logger) (*entityInfo, error) {
@@ -962,6 +990,19 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 		if err := dek.VerifyBinding(ctx, []byte(req.GetPolicy().GetBody()), policyBinding); err != nil {
 			p.Logger.WarnContext(ctx, "failure to verify policy binding", slog.Any("error", err))
 			failedKAORewrap(results, kao, err400("bad request")) // Generic: involves secret key material
+			continue
+		}
+
+		// The policy is now the one this KAO is bound to: apply the release
+		// checks to it before the access decision.
+		if err := p.checkReleasable(policy); err != nil {
+			p.Logger.WarnContext(
+				ctx, "rewrap refused for policy",
+				slog.String("kao_id", kao.GetKeyAccessObjectId()),
+				slog.String("policy_uuid", policy.UUID.String()),
+				slog.Any("error", err),
+			)
+			failedKAORewrap(results, kao, err)
 			continue
 		}
 

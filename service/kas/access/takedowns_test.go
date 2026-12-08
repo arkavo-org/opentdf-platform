@@ -1,0 +1,552 @@
+package access
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/google/uuid"
+	"github.com/lestrrat-go/jwx/v2/jwa"
+	"github.com/lestrrat-go/jwx/v2/jwt"
+	kaspb "github.com/opentdf/platform/protocol/go/kas"
+	otdf "github.com/opentdf/platform/sdk"
+	"github.com/opentdf/platform/service/logger/audit"
+	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
+)
+
+// fakeTakedownStore returns ids, or err when set.
+type fakeTakedownStore struct {
+	mu    sync.Mutex
+	ids   []string
+	err   error
+	scans atomic.Int32
+}
+
+func (f *fakeTakedownStore) ScanActive(context.Context) ([]string, error) {
+	f.scans.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	return append([]string(nil), f.ids...), nil
+}
+
+func (f *fakeTakedownStore) set(ids []string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ids, f.err = ids, err
+}
+
+// fakeClock is a settable clock.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// takedownKAS is releasingProvider that can also reach an always-permitting
+// authorization service, so policies with data attributes are released too.
+func takedownKAS(t *testing.T) *Provider {
+	t.Helper()
+	p, _, _ := releasingProvider(t)
+	p.SDK = &otdf.SDK{AuthorizationV2: &permittingAuthz{}}
+	p.Tracer = noop.NewTracerProvider().Tracer("")
+	return p
+}
+
+// withLoadedTakedowns turns takedowns on for p with ids already loaded.
+func withLoadedTakedowns(t *testing.T, p *Provider, ids ...string) {
+	t.Helper()
+	store := &fakeTakedownStore{ids: ids}
+	p.takedowns = NewTakedownList(store, TakedownsConfig{Table: "t"}, p.Logger)
+	require.NoError(t, p.takedowns.Refresh(t.Context()))
+}
+
+// policyJSONBody is a base64 policy body from literal JSON.
+func policyJSONBody(raw string) []byte {
+	return []byte(base64.StdEncoding.EncodeToString([]byte(raw)))
+}
+
+func ordinaryPolicy(id uuid.UUID) []byte {
+	pol := fauxPolicy()
+	pol.UUID = id
+	data, _ := json.Marshal(pol)
+	return []byte(base64.StdEncoding.EncodeToString(data))
+}
+
+func componentsPolicy(id uuid.UUID, components string) []byte {
+	return policyJSONBody(`{"uuid":"` + id.String() + `","body":{"dataAttributes":[{"attribute":"https://example.com/attr/A/value/1"}],"dissem":[]},"arkavo:components":` + components + `}`)
+}
+
+func assertReleased(t *testing.T, results policyKAOResults, policyID string, wantKAOs int) {
+	t.Helper()
+	require.Len(t, results[policyID], wantKAOs, policyID)
+	for id, r := range results[policyID] {
+		require.NoError(t, r.Error, id)
+		assert.NotEmpty(t, r.Encapped, id)
+	}
+}
+
+func assertRefused(t *testing.T, results policyKAOResults, policyID string, wantKAOs int, code connect.Code, word string) {
+	t.Helper()
+	require.Len(t, results[policyID], wantKAOs, policyID)
+	for id, r := range results[policyID] {
+		require.Error(t, r.Error, id)
+		assert.Equal(t, code, connect.CodeOf(r.Error), id)
+		assert.Contains(t, r.Error.Error(), word, id)
+		assert.Empty(t, r.Encapped, id)
+	}
+}
+
+func TestTakedowns_V2SinglePolicy(t *testing.T) {
+	down := uuid.New()
+	t.Run("taken down", func(t *testing.T) {
+		p := takedownKAS(t)
+		withLoadedTakedowns(t, p, down.String())
+		results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+			requestWithBody(t, ordinaryPolicy(down), "p1", "kao-1", "kao-2"),
+		})
+		assertRefused(t, results, "p1", 2, connect.CodePermissionDenied, errWordContentRemoved)
+
+		resp := &kaspb.RewrapResponse{}
+		addResultsToResponse(resp, results)
+		for _, r := range resp.GetResponses()[0].GetResults() {
+			assert.Equal(t, kFailedStatus, r.GetStatus())
+			assert.Equal(t, "permission_denied: request error\nrpc error: code = PermissionDenied desc = content_removed", r.GetError())
+		}
+	})
+	t.Run("not taken down", func(t *testing.T) {
+		p := takedownKAS(t)
+		withLoadedTakedowns(t, p, down.String())
+		results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+			requestWithBody(t, ordinaryPolicy(uuid.New()), "p1", "kao-1"),
+		})
+		assertReleased(t, results, "p1", 1)
+	})
+}
+
+func TestTakedowns_V2MixedBulk(t *testing.T) {
+	down := uuid.New()
+	p := takedownKAS(t)
+	withLoadedTakedowns(t, p, down.String())
+	results := rewrapAudited(t, p, "user-2", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		requestWithBody(t, ordinaryPolicy(down), "p-down", "kao-d1", "kao-d2"),
+		requestWithBody(t, ordinaryPolicy(uuid.New()), "p-ok", "kao-o1", "kao-o2"),
+	})
+	assertRefused(t, results, "p-down", 2, connect.CodePermissionDenied, errWordContentRemoved)
+	assertReleased(t, results, "p-ok", 2)
+}
+
+func TestTakedowns_UppercasePolicyUUID(t *testing.T) {
+	down := uuid.New()
+	p := takedownKAS(t)
+	withLoadedTakedowns(t, p, down.String())
+	upper := strings.ToUpper(down.String())
+	body := policyJSONBody(`{"uuid":"` + upper + `","body":{"dataAttributes":null,"dissem":null}}`)
+	results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		requestWithBody(t, body, "p1", "kao-1"),
+	})
+	assertRefused(t, results, "p1", 1, connect.CodePermissionDenied, errWordContentRemoved)
+}
+
+func TestTakedowns_FailClosedUntilFirstLoad(t *testing.T) {
+	p := takedownKAS(t)
+	store := &fakeTakedownStore{err: errors.New("no route to table")}
+	p.takedowns = NewTakedownList(store, TakedownsConfig{Table: "t"}, p.Logger)
+	require.Error(t, p.takedowns.Refresh(t.Context()))
+
+	reqs := func() []*kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+		return []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+			requestWithBody(t, ordinaryPolicy(uuid.New()), "p1", "kao-1", "kao-2"),
+			releasableRequest(t, "p2", "kao-3"),
+		}
+	}
+	results := rewrapAudited(t, p, "user-1", reqs())
+	assertRefused(t, results, "p1", 2, connect.CodeUnavailable, errWordTakedownsUnavailable)
+	assertRefused(t, results, "p2", 1, connect.CodeUnavailable, errWordTakedownsUnavailable)
+
+	store.set(nil, nil)
+	require.NoError(t, p.takedowns.Refresh(t.Context()))
+	results = rewrapAudited(t, p, "user-1", reqs())
+	assertReleased(t, results, "p1", 2)
+	assertReleased(t, results, "p2", 1)
+}
+
+func TestTakedowns_RefreshFailureKeepsLastListAndAlarms(t *testing.T) {
+	log, buf := newBufferLogger()
+	clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	a, b := uuid.New().String(), uuid.New().String()
+	store := &fakeTakedownStore{ids: []string{a, b}}
+	list := newTakedownList(store, TakedownsConfig{Table: "t", StaleAlarm: 300 * time.Second}, log, clock.now)
+	require.NoError(t, list.Refresh(t.Context()))
+
+	// b is lifted, but the next refresh fails: the last list stays.
+	store.set([]string{a}, errors.New("throttled"))
+	clock.advance(30 * time.Second)
+	require.Error(t, list.Refresh(t.Context()))
+	require.Error(t, list.Check(a))
+	require.Error(t, list.Check(b), "a lifted takedown stays until a refresh succeeds")
+	assert.Contains(t, buf.String(), takedownRefreshFailedMessage)
+	assert.NotContains(t, buf.String(), takedownStaleMessage, "not stale yet")
+
+	clock.advance(300 * time.Second)
+	require.Error(t, list.Refresh(t.Context()))
+	assert.Contains(t, buf.String(), takedownStaleMessage)
+	assert.Contains(t, buf.String(), `"level":"ERROR"`)
+
+	store.set([]string{a}, nil)
+	require.NoError(t, list.Refresh(t.Context()))
+	require.Error(t, list.Check(a))
+	require.NoError(t, list.Check(b), "a successful refresh removes the lifted takedown")
+}
+
+func TestTakedowns_StaleAlarmBeforeFirstLoad(t *testing.T) {
+	log, buf := newBufferLogger()
+	clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	list := newTakedownList(&fakeTakedownStore{err: errors.New("down")}, TakedownsConfig{Table: "t", StaleAlarm: 10 * time.Second}, log, clock.now)
+	require.Error(t, list.Refresh(t.Context()))
+	assert.NotContains(t, buf.String(), takedownStaleMessage)
+	clock.advance(11 * time.Second)
+	require.Error(t, list.Refresh(t.Context()))
+	assert.Contains(t, buf.String(), takedownStaleMessage)
+}
+
+func TestTakedowns_MalformedUUIDsSkipped(t *testing.T) {
+	log, buf := newBufferLogger()
+	good := uuid.New().String()
+	store := &fakeTakedownStore{ids: []string{good, strings.ToUpper(uuid.New().String()), "not-a-uuid", ""}}
+	list := NewTakedownList(store, TakedownsConfig{Table: "t"}, log)
+	require.NoError(t, list.Refresh(t.Context()))
+	require.Error(t, list.Check(good))
+	assert.Equal(t, 1, strings.Count(buf.String(), "malformed policy uuids"), "logged once per refresh")
+	assert.Contains(t, buf.String(), `"skipped":3`)
+}
+
+func TestTakedowns_StartAndStop(t *testing.T) {
+	log, _ := newBufferLogger()
+	store := &fakeTakedownStore{ids: []string{uuid.New().String()}}
+	list := NewTakedownList(store, TakedownsConfig{Table: "t", Refresh: time.Second}, log)
+	assert.False(t, list.Loaded())
+	list.Start(t.Context())
+	require.Eventually(t, list.Loaded, 5*time.Second, 10*time.Millisecond)
+	done := make(chan struct{})
+	go func() { list.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+	list.Stop() // idempotent
+	n := store.scans.Load()
+	time.Sleep(1200 * time.Millisecond)
+	assert.Equal(t, n, store.scans.Load(), "no refresh after Stop")
+}
+
+func TestTakedowns_OffCreatesNothing(t *testing.T) {
+	var built atomic.Int32
+	orig := newTakedownStore
+	newTakedownStore = func(context.Context, TakedownsConfig) (TakedownStore, error) {
+		built.Add(1)
+		return &fakeTakedownStore{}, nil
+	}
+	t.Cleanup(func() { newTakedownStore = orig })
+
+	p := takedownKAS(t)
+	list, err := p.StartTakedowns(t.Context(), TakedownsConfig{})
+	require.ErrorIs(t, err, errTakedownsOff)
+	assert.Nil(t, list)
+	assert.Nil(t, p.takedowns)
+	results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		requestWithBody(t, ordinaryPolicy(uuid.New()), "p1", "kao-1"),
+	})
+	assertReleased(t, results, "p1", 1)
+	assert.Equal(t, int32(0), built.Load(), "no AWS client is created when takedowns are off")
+}
+
+func TestTakedowns_OnBuildsStoreInBackground(t *testing.T) {
+	var built atomic.Int32
+	down := uuid.New()
+	orig := newTakedownStore
+	newTakedownStore = func(context.Context, TakedownsConfig) (TakedownStore, error) {
+		if built.Add(1) == 1 {
+			return nil, errors.New("no credentials yet")
+		}
+		return &fakeTakedownStore{ids: []string{down.String()}}, nil
+	}
+	t.Cleanup(func() { newTakedownStore = orig })
+
+	p := takedownKAS(t)
+	list, err := p.StartTakedowns(t.Context(), TakedownsConfig{Table: "t", Refresh: time.Second})
+	require.NoError(t, err)
+	t.Cleanup(list.Stop)
+	require.Eventually(t, list.Loaded, 15*time.Second, 20*time.Millisecond, "a failed store build is retried")
+	require.Error(t, p.takedowns.Check(down.String()))
+}
+
+// v1SRT is the legacy single-object request for req's one KAO, as a signed
+// request token.
+func v1SRT(t *testing.T, req *kaspb.UnsignedRewrapRequest_WithPolicyRequest) string {
+	t.Helper()
+	kao := req.GetKeyAccessObjects()[0].GetKeyAccessObject()
+	body, err := json.Marshal(RequestBody{
+		KeyAccess: KeyAccess{
+			Type:          kao.GetKeyType(),
+			KID:           kao.GetKid(),
+			Protocol:      "kas",
+			WrappedKey:    kao.GetWrappedKey(),
+			PolicyBinding: map[string]any{"alg": "HS256", "hash": kao.GetPolicyBinding().GetHash()},
+		},
+		Policy:          req.GetPolicy().GetBody(),
+		ClientPublicKey: rsaPublic,
+	})
+	require.NoError(t, err)
+	tok := jwt.New()
+	require.NoError(t, tok.Set("requestBody", string(body)))
+	s, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256, entityPrivateKey(t)))
+	require.NoError(t, err)
+	return string(s)
+}
+
+// rewrapV1 runs the full Rewrap handler for a legacy request.
+func rewrapV1(t *testing.T, p *Provider, srt string) (*connect.Response[kaspb.RewrapResponse], error) {
+	t.Helper()
+	bearer := jwt.New()
+	require.NoError(t, bearer.Set(jwt.SubjectKey, "user-1"))
+	ctx := ctxAuth.ContextWithAuthNInfo(t.Context(), nil, bearer, "raw-bearer")
+	var resp *connect.Response[kaspb.RewrapResponse]
+	var rewrapErr error
+	next := func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+		resp, rewrapErr = p.Rewrap(ctx, connect.NewRequest(&kaspb.RewrapRequest{SignedRequestToken: srt}))
+		return connect.NewResponse(&kaspb.RewrapResponse{}), nil
+	}
+	_, _ = audit.ContextServerInterceptor(p.Logger.Logger)(next)(ctx, connect.NewRequest(&kaspb.RewrapRequest{}))
+	return resp, rewrapErr
+}
+
+func TestTakedowns_V1(t *testing.T) {
+	down := uuid.New()
+	p := takedownKAS(t)
+	withLoadedTakedowns(t, p, down.String())
+
+	_, err := rewrapV1(t, p, v1SRT(t, requestWithBody(t, ordinaryPolicy(down), "x", "kao-0")))
+	require.Error(t, err)
+	assert.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err))
+	assert.Contains(t, err.Error(), errWordContentRemoved)
+
+	resp, err := rewrapV1(t, p, v1SRT(t, requestWithBody(t, ordinaryPolicy(uuid.New()), "x", "kao-0")))
+	require.NoError(t, err)
+	assert.NotEmpty(t, resp.Msg.GetEntityWrappedKey()) //nolint:staticcheck // legacy field under test
+}
+
+func TestTakedowns_V1Unavailable(t *testing.T) {
+	p := takedownKAS(t)
+	p.takedowns = NewTakedownList(&fakeTakedownStore{}, TakedownsConfig{Table: "t"}, p.Logger)
+	_, err := rewrapV1(t, p, v1SRT(t, requestWithBody(t, ordinaryPolicy(uuid.New()), "x", "kao-0")))
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+	assert.Contains(t, err.Error(), errWordTakedownsUnavailable)
+}
+
+func TestLicensedPlaybackOnly_V2(t *testing.T) {
+	for _, components := range []string{`["video","audio"]`, `[]`, `null`, `{}`} {
+		t.Run(components, func(t *testing.T) {
+			p := takedownKAS(t)
+			results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+				requestWithBody(t, componentsPolicy(uuid.New(), components), "p1", "kao-1", "kao-2"),
+			})
+			assertRefused(t, results, "p1", 2, connect.CodePermissionDenied, errWordLicensedPlaybackOnly)
+		})
+	}
+}
+
+func TestLicensedPlaybackOnly_CaseInsensitiveMember(t *testing.T) {
+	p := takedownKAS(t)
+	body := policyJSONBody(`{"uuid":"` + uuid.NewString() + `","body":{"dataAttributes":null,"dissem":null},"Arkavo:Components":[]}`)
+	results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		requestWithBody(t, body, "p1", "kao-1"),
+	})
+	assertRefused(t, results, "p1", 1, connect.CodePermissionDenied, errWordLicensedPlaybackOnly)
+}
+
+func TestLicensedPlaybackOnly_V1(t *testing.T) {
+	p := takedownKAS(t)
+	_, err := rewrapV1(t, p, v1SRT(t, requestWithBody(t, componentsPolicy(uuid.New(), `["video"]`), "x", "kao-0")))
+	require.Error(t, err)
+	assert.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err))
+	assert.Contains(t, err.Error(), errWordLicensedPlaybackOnly)
+}
+
+func TestLicensedPlaybackOnly_OrdinaryPoliciesUntouched(t *testing.T) {
+	p := takedownKAS(t)
+	extended := policyJSONBody(`{"uuid":"` + uuid.NewString() + `","body":{"dataAttributes":[{"attribute":"https://example.com/attr/A/value/1"}],"dissem":[]},"example:extension":"value"}`)
+	results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		requestWithBody(t, ordinaryPolicy(uuid.New()), "ordinary", "kao-1"),
+		requestWithBody(t, extended, "extended", "kao-2"),
+	})
+	assertReleased(t, results, "ordinary", 1)
+	assertReleased(t, results, "extended", 1)
+}
+
+func TestLicensedPlaybackOnly_MixedBulk(t *testing.T) {
+	p := takedownKAS(t)
+	results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		requestWithBody(t, componentsPolicy(uuid.New(), `["video"]`), "p-comp", "kao-c1", "kao-c2"),
+		requestWithBody(t, ordinaryPolicy(uuid.New()), "p-ok", "kao-o1"),
+	})
+	assertRefused(t, results, "p-comp", 2, connect.CodePermissionDenied, errWordLicensedPlaybackOnly)
+	assertReleased(t, results, "p-ok", 1)
+}
+
+func TestLicensedPlaybackOnly_RegardlessOfTakedowns(t *testing.T) {
+	cases := map[string]func(t *testing.T, p *Provider){
+		"takedowns off": func(*testing.T, *Provider) {},
+		"list not loaded": func(_ *testing.T, p *Provider) {
+			p.takedowns = NewTakedownList(&fakeTakedownStore{}, TakedownsConfig{Table: "t"}, p.Logger)
+		},
+		"list loaded": func(t *testing.T, p *Provider) { withLoadedTakedowns(t, p) },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := takedownKAS(t)
+			setup(t, p)
+			results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+				requestWithBody(t, componentsPolicy(uuid.New(), `[]`), "p1", "kao-1"),
+			})
+			assertRefused(t, results, "p1", 1, connect.CodePermissionDenied, errWordLicensedPlaybackOnly)
+		})
+	}
+}
+
+// recordingScan is a DynamoDB Scan that serves pages and records requests.
+type recordingScan struct {
+	pages  []*dynamodb.ScanOutput
+	failAt int // 1-based page that fails; 0 for none
+	inputs []*dynamodb.ScanInput
+}
+
+func (r *recordingScan) Scan(_ context.Context, in *dynamodb.ScanInput, _ ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+	r.inputs = append(r.inputs, in)
+	n := len(r.inputs)
+	if n == r.failAt {
+		return nil, errors.New("page failed")
+	}
+	return r.pages[n-1], nil
+}
+
+func item(id string) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		takedownKeyAttr:   &types.AttributeValueMemberS{Value: id},
+		takedownStateAttr: &types.AttributeValueMemberS{Value: "active"},
+	}
+}
+
+func TestDynamoTakedownStore_ScanRequest(t *testing.T) {
+	a, b := uuid.NewString(), uuid.NewString()
+	lastKey := map[string]types.AttributeValue{takedownKeyAttr: &types.AttributeValueMemberS{Value: a}}
+	scan := &recordingScan{pages: []*dynamodb.ScanOutput{
+		{Items: []map[string]types.AttributeValue{item(a)}, LastEvaluatedKey: lastKey},
+		{Items: []map[string]types.AttributeValue{item(b), {takedownKeyAttr: &types.AttributeValueMemberN{Value: "1"}}}},
+	}}
+	store := &dynamoTakedownStore{client: scan, table: "prod-moderation-takedowns"}
+	ids, err := store.ScanActive(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{a, b, ""}, ids)
+
+	require.Len(t, scan.inputs, 2)
+	for i, in := range scan.inputs {
+		assert.Equal(t, "prod-moderation-takedowns", aws.ToString(in.TableName))
+		assert.Equal(t, types.SelectSpecificAttributes, in.Select)
+		assert.Equal(t, "policyUuid, #st", aws.ToString(in.ProjectionExpression))
+		assert.Equal(t, "#st = :st", aws.ToString(in.FilterExpression))
+		assert.Equal(t, map[string]string{"#st": "state"}, in.ExpressionAttributeNames)
+		require.Len(t, in.ExpressionAttributeValues, 1)
+		st, ok := in.ExpressionAttributeValues[":st"].(*types.AttributeValueMemberS)
+		require.True(t, ok)
+		assert.Equal(t, "active", st.Value)
+		assert.Nil(t, in.IndexName)
+		assert.Nil(t, in.Limit)
+		if i == 0 {
+			assert.Nil(t, in.ExclusiveStartKey)
+		} else {
+			assert.Equal(t, lastKey, in.ExclusiveStartKey)
+		}
+	}
+}
+
+func TestDynamoTakedownStore_PageErrorFailsWholeScan(t *testing.T) {
+	scan := &recordingScan{
+		pages: []*dynamodb.ScanOutput{
+			{Items: []map[string]types.AttributeValue{item(uuid.NewString())}, LastEvaluatedKey: item(uuid.NewString())},
+		},
+		failAt: 2,
+	}
+	ids, err := (&dynamoTakedownStore{client: scan, table: "t"}).ScanActive(t.Context())
+	require.Error(t, err)
+	assert.Nil(t, ids)
+}
+
+func TestDecodeKASConfig_Takedowns(t *testing.T) {
+	t.Run("full block", func(t *testing.T) {
+		cfg, err := kasConfigFrom(t, "    takedowns:\n      table: prod-moderation-takedowns\n      region: us-east-1\n      refresh: 30s\n      stale_alarm: 300s\n")
+		require.NoError(t, err)
+		assert.Equal(t, TakedownsConfig{Table: "prod-moderation-takedowns", Region: "us-east-1", Refresh: 30 * time.Second, StaleAlarm: 300 * time.Second}, cfg.Takedowns)
+		assert.True(t, cfg.Takedowns.Enabled())
+	})
+	t.Run("absent is off with defaults", func(t *testing.T) {
+		cfg, err := kasConfigFrom(t, "")
+		require.NoError(t, err)
+		assert.False(t, cfg.Takedowns.Enabled())
+		assert.Equal(t, DefaultTakedownRefresh, cfg.Takedowns.RefreshInterval())
+		assert.Equal(t, DefaultTakedownStaleAlarm, cfg.Takedowns.StaleAlarmAfter())
+	})
+	t.Run("table only uses defaults", func(t *testing.T) {
+		cfg, err := kasConfigFrom(t, "    takedowns:\n      table: t\n")
+		require.NoError(t, err)
+		assert.Equal(t, 30*time.Second, cfg.Takedowns.RefreshInterval())
+		assert.Equal(t, 300*time.Second, cfg.Takedowns.StaleAlarmAfter())
+	})
+	for name, block := range map[string]string{
+		"refresh under 1s":        "      refresh: 500ms\n",
+		"negative refresh":        "      refresh: -5s\n",
+		"negative stale alarm":    "      stale_alarm: -1s\n",
+		"unparseable refresh":     "      refresh: soon\n",
+		"table with spaces":       "      table: \" t \"\n",
+		"unparseable stale alarm": "      stale_alarm: later\n",
+		"stale alarm under 1s":    "      stale_alarm: 300\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := kasConfigFrom(t, "    takedowns:\n"+block)
+			require.Error(t, err)
+		})
+	}
+	t.Run("1s refresh is accepted", func(t *testing.T) {
+		cfg, err := kasConfigFrom(t, "    takedowns:\n      table: t\n      refresh: 1s\n")
+		require.NoError(t, err)
+		assert.Equal(t, time.Second, cfg.Takedowns.RefreshInterval())
+	})
+}

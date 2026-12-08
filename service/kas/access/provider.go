@@ -38,6 +38,11 @@ type Provider struct {
 	// RewrapChecks run on every rewrap request before any key is unwrapped,
 	// in order; see RewrapCheck. Set them at registration, not per request.
 	RewrapChecks []RewrapCheck
+
+	// takedowns is the takedown list, or nil when takedowns are off. Set
+	// once at registration by StartTakedowns; a config reload does not
+	// change it.
+	takedowns *TakedownList
 }
 
 type KASConfig struct {
@@ -72,6 +77,10 @@ type KASConfig struct {
 	// the cap bounds what one request can spend. 0 means
 	// DefaultMaxMLKEMKAOsPerRequest; a negative value is a config error.
 	MaxMLKEMKAOsPerRequest int `mapstructure:"max_mlkem_kaos_per_request" json:"max_mlkem_kaos_per_request"`
+
+	// Takedowns names the table of policy uuids whose keys rewrap refuses.
+	// No table means no check. Read at startup only.
+	Takedowns TakedownsConfig `mapstructure:"takedowns" json:"takedowns"`
 }
 
 // DecodeKASConfig reads services.kas. A string "true"/"false" (what an
@@ -84,6 +93,7 @@ func DecodeKASConfig(in config.ServiceConfig) (KASConfig, error) {
 		DecodeHook: mapstructure.ComposeDecodeHookFunc(
 			mapstructure.StringToBoolHookFunc(),
 			mapstructure.StringToIntHookFunc(),
+			mapstructure.StringToTimeDurationHookFunc(),
 		),
 		Result: &cfg,
 	})
@@ -95,6 +105,9 @@ func DecodeKASConfig(in config.ServiceConfig) (KASConfig, error) {
 	}
 	if cfg.MaxMLKEMKAOsPerRequest < 0 {
 		return cfg, fmt.Errorf("%w: max_mlkem_kaos_per_request must not be negative, got %d", ErrConfig, cfg.MaxMLKEMKAOsPerRequest)
+	}
+	if err := cfg.Takedowns.Validate(); err != nil {
+		return cfg, err
 	}
 	return cfg, nil
 }
@@ -234,6 +247,7 @@ func (kasCfg KASConfig) LogValue() slog.Value {
 		slog.Bool("ec_tdf_enabled", kasCfg.ECTDFEnabled),
 		slog.Any("preview", kasCfg.Preview),
 		slog.String("registered_kas_uri", kasCfg.RegisteredKASURI),
+		slog.Any("takedowns", kasCfg.Takedowns),
 	)
 }
 

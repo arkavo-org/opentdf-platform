@@ -8,6 +8,10 @@ import (
 type Policy struct {
 	UUID uuid.UUID  `json:"uuid"`
 	Body PolicyBody `json:"body"`
+
+	// reservedForLicensedKeyServer is set by decodePolicy when the policy
+	// has a top-level member named reservedPolicyMember (any value).
+	reservedForLicensedKeyServer bool
 }
 
 type PolicyBody struct {
