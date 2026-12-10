@@ -1,12 +1,11 @@
-# arkavo identity-plane policy snapshot: vocabulary only. Entitlements are
-# carried in authnz-rs CWTs (arkavo_entitlements) and granted as direct
-# entitlements by the composite ERS's sources, each owning the definitions it
-# lists: a token-claims source owns tdf, action and mesh. No source grants
-# classification: a device narrows a person's grants and never grants, so the
-# device-class source that granted it by class is gone. Classification waits on
-# a hierarchy-aware device rule, designed with #63 (a device_rules entry may not
-# name a hierarchy attribute yet). There are no subject mappings. The full
-# config is examples/config/opentdf-arkavo-local-test.yaml:
+# Arkavo identity-plane policy snapshot and Attribute Practice Statement register.
+#
+# Vocabulary only — there are no subject mappings. Entitlements are carried in
+# authnz-rs CWTs (arkavo_entitlements) and granted as direct entitlements by the
+# composite ERS's sources, each owning the definitions it lists. Exported for
+# cross-repo CI checks at examples/config/register.arkavo.json.
+#
+# Full local config: examples/config/opentdf-arkavo-local-test.yaml
 #
 #   services:
 #     authorization:
@@ -15,48 +14,125 @@
 #     entityresolution:
 #       evidence: ...
 #       sources: ...
+#
+# Regenerate the exported JSON after any additive change:
+#
+#   cd service && go run . policy register export \
+#     --policy-file ../examples/config/policy.arkavo.yaml \
+#     --out ../examples/config/register.arkavo.json
+
+lifecycle_policy: >-
+  Append-only vocabulary for sealed TDF data and agent delegations. Never
+  rename, delete, or reuse any namespace, attribute definition, or listed value
+  that may exist on sealed data, and never reorder existing hierarchy values.
+  Retire names by setting status to deprecated.
 
 namespaces:
   - name: arkavo.ai
+    authority: Arkavo identity plane (identity.arkavo.net and platform composite ERS)
+    description: Agent delegation, TDF operation, mesh role, and data-classification vocabulary.
+    status: active
 
 attributes:
-  # TDF operations a subject may perform. Values are attribute values, NOT
-  # action names — the action on every direct entitlement is `read`.
   - namespace: arkavo.ai
     name: tdf
     rule: anyOf
+    status: active
+    description: TDF operations a subject may perform (values are attribute values, evaluated under action read).
+    grantor: composite-ers:tdf
+    actions:
+      - read
+    freshness:
+      route: token-claim
+      source: identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents
+      refresh: on CWT mint/refresh; live agent status check for agent subjects
+      expiry: CWT lifetime (<= 15m for agents, <= 1h for humans)
+      revocation_delay: immediate on agent quarantine via agent_status; CWT lifetime for human claims
     values:
       - value: create
+        status: active
+        description: Subject may create/encrypt TDF artifacts.
       - value: decrypt
+        status: active
+        description: Subject may decrypt/rewrap TDF artifacts.
 
-  # Agent delegation vocabulary (authnz-rs HUMAN_DELEGABLE / stored entitlements).
   - namespace: arkavo.ai
     name: action
     rule: anyOf
+    status: active
+    description: Agent delegation action vocabulary (authnz-rs HUMAN_DELEGABLE / stored entitlements).
+    grantor: composite-ers:tdf
+    actions:
+      - read
+    freshness:
+      route: token-claim
+      source: identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents
+      refresh: on CWT mint/refresh; live agent status check for agent subjects
+      expiry: CWT lifetime (<= 15m for agents, <= 1h for humans)
+      revocation_delay: immediate on agent quarantine via agent_status; CWT lifetime for human claims
     values:
       - value: read
+        status: active
+        description: Delegated read permission.
       - value: write
+        status: active
+        description: Delegated write permission.
       - value: execute
+        status: active
+        description: Delegated execution permission.
       - value: delegate
+        status: active
+        description: Delegated re-delegation permission.
       - value: admin
+        status: active
+        description: Administrative delegation permission.
 
   - namespace: arkavo.ai
     name: mesh
     rule: anyOf
+    status: active
+    description: Agent mesh execution role vocabulary.
+    grantor: composite-ers:tdf
+    actions:
+      - read
+    freshness:
+      route: token-claim
+      source: identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents
+      refresh: on CWT mint/refresh; live agent status check for agent subjects
+      expiry: CWT lifetime (<= 15m for agents, <= 1h for humans)
+      revocation_delay: immediate on agent quarantine via agent_status; CWT lifetime for human claims
     values:
       - value: orchestrator
+        status: active
+        description: Mesh orchestrator role.
       - value: worker
+        status: active
+        description: Mesh worker role.
 
-  # Data classification. HIERARCHY: the PDP ranks by index, LOWEST INDEX IS
-  # HIGHEST RANK — keep this order. No source grants these values today (a
-  # device narrows and never grants); this waits on #63.
   - namespace: arkavo.ai
     name: classification
     rule: hierarchy
+    status: inert
+    description: Data sensitivity hierarchy (index 0 is highest rank); currently ungranted pending hierarchy-aware device rules (#63).
+    grantor: none
+    freshness:
+      route: none
+    notes: >-
+      HIERARCHY: the PDP ranks by index, LOWEST INDEX IS HIGHEST RANK — never
+      reorder existing values. No source grants these values today because a
+      device narrows a person's grants and never grants (awaits #63).
     values:
       - value: restricted
+        status: inert
+        description: Highest sensitivity rank (index 0).
       - value: confidential
+        status: inert
+        description: Second sensitivity rank (index 1).
       - value: internal
+        status: inert
+        description: Third sensitivity rank (index 2).
       - value: public
+        status: inert
+        description: Lowest sensitivity rank (index 3).
 
 subject_mappings: []

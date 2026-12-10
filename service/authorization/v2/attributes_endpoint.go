@@ -2,6 +2,7 @@ package authorization
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,6 +19,7 @@ import (
 // arks reverse proxy):
 //
 //   - GET /attributes                 → every attribute definition
+//   - GET /attributes/register        → canonical attribute register JSON
 //   - GET /attr/{name}                → one attribute definition
 //   - GET /attr/{name}/value/{value}  → one attribute value
 //
@@ -30,6 +32,8 @@ import (
 type AttributesEndpoint struct {
 	// Marshaled {"attributes":[...]} listing.
 	listJSON []byte
+	// Marshaled filestore.Register snapshot.
+	registerJSON []byte
 	// FQN path component ("/attr/<name>") → precomputed entry.
 	bySuffix map[string][]attributeEntry
 }
@@ -86,17 +90,27 @@ func NewAttributesEndpoint(store *filestore.Store) (*AttributesEndpoint, error) 
 		e.bySuffix[suffix] = append(e.bySuffix[suffix], entry)
 	}
 	e.listJSON = []byte(fmt.Sprintf(`{"attributes":[%s]}`, strings.Join(parts, ",")))
+	regJSON, err := json.Marshal(store.Register())
+	if err != nil {
+		return nil, fmt.Errorf("marshal attribute register: %w", err)
+	}
+	e.registerJSON = regJSON
 	return e, nil
 }
 
 func (e *AttributesEndpoint) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /attributes", e.handleList)
+	mux.HandleFunc("GET /attributes/register", e.handleRegister)
 	mux.HandleFunc("GET /attr/{name}", e.handleAttribute)
 	mux.HandleFunc("GET /attr/{name}/value/{value}", e.handleValue)
 }
 
 func (e *AttributesEndpoint) handleList(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, e.listJSON)
+}
+
+func (e *AttributesEndpoint) handleRegister(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, e.registerJSON)
 }
 
 // attributeByName matches on the FQN path component `/attr/<name>` so the

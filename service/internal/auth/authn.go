@@ -44,6 +44,7 @@ var (
 		// Patterns are scoped to exactly the mounted routes; anything new
 		// under /attr/ must NOT assume authentication.
 		"/attributes",
+		"/attributes/register",
 		"/attr/*",
 		"/attr/*/value/*",
 		// KAS Public Key Endpoints

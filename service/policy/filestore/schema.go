@@ -8,8 +8,12 @@ package filestore
 // supplied, so a minimal file only needs namespaces, attribute names, values,
 // and (optionally) subject mappings.
 type Schema struct {
+	// LifecyclePolicy records the vocabulary governance rule for this register
+	// (e.g. append-only; never rename, delete, or reuse names on sealed data).
+	LifecyclePolicy       string                    `yaml:"lifecycle_policy,omitempty" json:"lifecycle_policy,omitempty"`
 	Namespaces            []NamespaceDef            `yaml:"namespaces" json:"namespaces"`
 	Attributes            []AttributeDef            `yaml:"attributes" json:"attributes"`
+	PolicyMarkers         []PolicyMarkerDef         `yaml:"policy_markers,omitempty" json:"policy_markers,omitempty"`
 	SubjectConditionSets  []SubjectConditionSetDef  `yaml:"subject_condition_sets" json:"subject_condition_sets"`
 	SubjectMappings       []SubjectMappingDef       `yaml:"subject_mappings" json:"subject_mappings"`
 	ResourceMappings      []ResourceMappingDef      `yaml:"resource_mappings" json:"resource_mappings"`
@@ -23,24 +27,60 @@ type Schema struct {
 }
 
 type NamespaceDef struct {
-	ID   string `yaml:"id" json:"id"`
-	Name string `yaml:"name" json:"name"`
-	FQN  string `yaml:"fqn" json:"fqn"`
+	ID          string `yaml:"id" json:"id"`
+	Name        string `yaml:"name" json:"name"`
+	FQN         string `yaml:"fqn" json:"fqn"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	Authority   string `yaml:"authority,omitempty" json:"authority,omitempty"`
+	Status      string `yaml:"status,omitempty" json:"status,omitempty"` // active|inert|deprecated
 }
 
 type AttributeDef struct {
-	ID        string          `yaml:"id" json:"id"`
-	Namespace string          `yaml:"namespace" json:"namespace"`
-	Name      string          `yaml:"name" json:"name"`
-	Rule      string          `yaml:"rule" json:"rule"` // allOf|anyOf|hierarchy
-	Values    []AttrValueDef  `yaml:"values" json:"values"`
-	Grants    []KasReferenceD `yaml:"grants" json:"grants"`
+	ID            string          `yaml:"id" json:"id"`
+	Namespace     string          `yaml:"namespace" json:"namespace"`
+	Name          string          `yaml:"name" json:"name"`
+	Rule          string          `yaml:"rule" json:"rule"` // allOf|anyOf|hierarchy
+	Description   string          `yaml:"description,omitempty" json:"description,omitempty"`
+	Status        string          `yaml:"status,omitempty" json:"status,omitempty"` // active|inert|deprecated
+	Dynamic       bool            `yaml:"dynamic,omitempty" json:"dynamic,omitempty"`
+	ValuePattern  string          `yaml:"value_pattern,omitempty" json:"value_pattern,omitempty"`
+	CanonicalForm string          `yaml:"canonical_form,omitempty" json:"canonical_form,omitempty"`
+	Grantor       string          `yaml:"grantor,omitempty" json:"grantor,omitempty"`
+	Actions       []string        `yaml:"actions,omitempty" json:"actions,omitempty"`
+	Freshness     *FreshnessDef   `yaml:"freshness,omitempty" json:"freshness,omitempty"`
+	Notes         string          `yaml:"notes,omitempty" json:"notes,omitempty"`
+	Values        []AttrValueDef  `yaml:"values" json:"values"`
+	Grants        []KasReferenceD `yaml:"grants" json:"grants"`
 }
 
 type AttrValueDef struct {
-	ID     string          `yaml:"id" json:"id"`
-	Value  string          `yaml:"value" json:"value"`
-	Grants []KasReferenceD `yaml:"grants" json:"grants"`
+	ID          string          `yaml:"id" json:"id"`
+	Value       string          `yaml:"value" json:"value"`
+	Description string          `yaml:"description,omitempty" json:"description,omitempty"`
+	Status      string          `yaml:"status,omitempty" json:"status,omitempty"` // active|inert|deprecated
+	Grants      []KasReferenceD `yaml:"grants" json:"grants"`
+}
+
+// FreshnessDef records how facts backing an attribute reach the decision point
+// and how quickly a change or revocation takes effect.
+type FreshnessDef struct {
+	Route           string `yaml:"route,omitempty" json:"route,omitempty"` // token-claim|live-lookup|fixed-config|none
+	Source          string `yaml:"source,omitempty" json:"source,omitempty"`
+	Refresh         string `yaml:"refresh,omitempty" json:"refresh,omitempty"`
+	Expiry          string `yaml:"expiry,omitempty" json:"expiry,omitempty"`
+	RevocationDelay string `yaml:"revocation_delay,omitempty" json:"revocation_delay,omitempty"`
+}
+
+// PolicyMarkerDef documents a policy-level JSON member carried beside uuid and
+// body inside a bound TDF policy (outside body.dataAttributes).
+type PolicyMarkerDef struct {
+	Key         string `yaml:"key" json:"key"`
+	Version     string `yaml:"version,omitempty" json:"version,omitempty"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	Owner       string `yaml:"owner,omitempty" json:"owner,omitempty"`
+	Status      string `yaml:"status,omitempty" json:"status,omitempty"` // active|inert|deprecated
+	Schema      string `yaml:"schema,omitempty" json:"schema,omitempty"`
+	Notes       string `yaml:"notes,omitempty" json:"notes,omitempty"`
 }
 
 type SubjectMappingDef struct {

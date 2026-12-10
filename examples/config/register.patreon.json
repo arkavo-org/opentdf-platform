@@ -1,0 +1,443 @@
+{
+  "schema_version": 1,
+  "lifecycle_policy": "Append-only vocabulary for sealed TDF data. Never rename, delete, or reuse any namespace, attribute definition, listed value, or policy marker that may exist on sealed data. Retire names by setting status to deprecated while keeping the definition present (and continuing to grant where sealed items must still open). Change rules only by introducing a new definition.",
+  "namespaces": [
+    {
+      "name": "arkavo.net",
+      "fqn": "https://arkavo.net",
+      "status": "active",
+      "authority": "Arkavo core platform (identity.arkavo.net and platform.arkavo.net)",
+      "description": "Core Arkavo content-protection audiences and data-tagging attributes."
+    },
+    {
+      "name": "patreon.arkavo.com",
+      "fqn": "https://patreon.arkavo.com",
+      "status": "active",
+      "authority": "Arkavo Patreon integration (identity.arkavo.net Patreon sync and platform composite ERS)",
+      "description": "Patreon-sourced membership audiences, creator publishing gate, and retired v1 data-tagging vocabulary."
+    }
+  ],
+  "attributes": [
+    {
+      "fqn": "https://arkavo.net/attr/content-category",
+      "namespace": "arkavo.net",
+      "namespace_fqn": "https://arkavo.net",
+      "name": "content-category",
+      "rule": "allOf",
+      "status": "active",
+      "description": "Content-safety categories recorded by on-device assessment at seal time (opentdf-platform#58).",
+      "dynamic": false,
+      "value_prefix": "https://arkavo.net/attr/content-category/value/",
+      "grantor": "composite-ers:fixed",
+      "actions": [
+        "read"
+      ],
+      "freshness": {
+        "route": "fixed-config",
+        "source": "platform composite ERS fixed source",
+        "refresh": "platform configuration reload / deployment",
+        "expiry": "none (static per deployment)",
+        "revocation_delay": "next platform deployment"
+      },
+      "values": [
+        {
+          "value": "none",
+          "fqn": "https://arkavo.net/attr/content-category/value/none",
+          "status": "active",
+          "description": "Recording assessed with no sensitive content categories present."
+        },
+        {
+          "value": "nudity",
+          "fqn": "https://arkavo.net/attr/content-category/value/nudity",
+          "status": "active",
+          "description": "Recording assessed as containing nudity."
+        },
+        {
+          "value": "violence",
+          "fqn": "https://arkavo.net/attr/content-category/value/violence",
+          "status": "active",
+          "description": "Recording assessed as containing violence."
+        }
+      ],
+      "notes": "ALL_OF: a viewer must hold every category carried by the recording. Every trusted person currently receives all three values by design until age gating arrives. Supersedes policy marker arkavo:classification v1 for new items; add new categories to grantors and readers before sealers emit them."
+    },
+    {
+      "fqn": "https://arkavo.net/attr/creator",
+      "namespace": "arkavo.net",
+      "namespace_fqn": "https://arkavo.net",
+      "name": "creator",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "Owner-only audience letting a creator without a Patreon campaign open and publish their own recordings and catalog (opentdf-platform#64).",
+      "dynamic": true,
+      "value_prefix": "https://arkavo.net/attr/creator/value/",
+      "value_pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "canonical_form": "bare lowercase hyphenated Arkavo account UUID",
+      "grantor": "composite-ers:creator",
+      "actions": [
+        "publish",
+        "read"
+      ],
+      "freshness": {
+        "route": "token-claim",
+        "source": "identity.arkavo.net CWT verified person account UUID (own-account rule), narrowed by publishing_status on publish",
+        "refresh": "per decision from verified person token; suspension lookup cached <= 5s",
+        "expiry": "CWT lifetime (<= 1h)",
+        "revocation_delay": "CWT lifetime (<= 5s for publish suspension)"
+      },
+      "values": [],
+      "notes": "Persons only. Definitions combine as AND, so sealers tag a TDF with either campaign, creator, purchase, or official — never more than one audience definition on the same item."
+    },
+    {
+      "fqn": "https://arkavo.net/attr/official",
+      "namespace": "arkavo.net",
+      "namespace_fqn": "https://arkavo.net",
+      "name": "official",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "Everyone-signed-in audience published by a configured account; read is granted to all trusted persons and publish only to the listed publisher account (opentdf-platform#84).",
+      "dynamic": true,
+      "value_prefix": "https://arkavo.net/attr/official/value/",
+      "value_pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "canonical_form": "bare lowercase hyphenated publisher account UUID",
+      "grantor": "composite-ers:fixed",
+      "actions": [
+        "publish",
+        "read"
+      ],
+      "freshness": {
+        "route": "fixed-config",
+        "source": "platform composite ERS fixed source (configured values and publishers)",
+        "refresh": "platform configuration reload / deployment",
+        "expiry": "none (static per deployment)",
+        "revocation_delay": "next platform deployment"
+      },
+      "values": [],
+      "notes": "Token claims never grant this definition; only platform config does. Semantic meaning is \"everyone signed in\" for the listed publisher's catalog."
+    },
+    {
+      "fqn": "https://arkavo.net/attr/purchase",
+      "namespace": "arkavo.net",
+      "namespace_fqn": "https://arkavo.net",
+      "name": "purchase",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "Per-creator buyer audience for content sold outside Patreon (opentdf-platform#78); grants read to live buyers and read/publish to the creator.",
+      "dynamic": true,
+      "value_prefix": "https://arkavo.net/attr/purchase/value/",
+      "value_pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "canonical_form": "bare lowercase hyphenated creator account UUID",
+      "grantor": "composite-ers:purchase",
+      "actions": [
+        "publish",
+        "read"
+      ],
+      "freshness": {
+        "route": "live-lookup",
+        "source": "identity.arkavo.net GET /accounts/{buyer}/purchases/{creator} (buyers) and own-account rule (creator)",
+        "refresh": "live lookup per decision with bounded positive/negative cache (<= 5s)",
+        "expiry": "purchase expires_at returned by identity (capped by cache_ttl <= 5s)",
+        "revocation_delay": "<= 5s (purchase_lookup cache_ttl and publishing_status cache_ttl)"
+      },
+      "values": [],
+      "notes": "Persons only. With purchase_lookup unset, only the creator's own value is granted. publishing_status strips publish while arks reports the creator suspended. Never combine with campaign, creator, or official on one TDF."
+    },
+    {
+      "fqn": "https://patreon.arkavo.com/attr/arkavo-creator",
+      "namespace": "patreon.arkavo.com",
+      "namespace_fqn": "https://patreon.arkavo.com",
+      "name": "arkavo-creator",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "Paid creator publishing entitlement derived from Patreon, App Store, or market.arkavo.com membership.",
+      "dynamic": false,
+      "value_prefix": "https://patreon.arkavo.com/attr/arkavo-creator/value/",
+      "grantor": "composite-ers:identity-core",
+      "actions": [
+        "publish"
+      ],
+      "freshness": {
+        "route": "token-claim",
+        "source": "identity.arkavo.net CWT arkavo_entitlements claim, narrowed by arks constraints.publishing_status",
+        "refresh": "on CWT mint/refresh; moderation suspension lookup cached <= 5s",
+        "expiry": "CWT lifetime (<= 1h)",
+        "revocation_delay": "<= 5s for moderation suspension; CWT lifetime for billing lapse"
+      },
+      "values": [
+        {
+          "value": "publish",
+          "fqn": "https://patreon.arkavo.com/attr/arkavo-creator/value/publish",
+          "status": "active",
+          "description": "Subject holds an active, unsuspended paid creator publishing entitlement."
+        }
+      ],
+      "notes": "Withheld while arks reports the creator suspended (constraints.publishing_status). Historically resides in the patreon.arkavo.com namespace despite multiple funding routes."
+    },
+    {
+      "fqn": "https://patreon.arkavo.com/attr/campaign",
+      "namespace": "patreon.arkavo.com",
+      "namespace_fqn": "https://patreon.arkavo.com",
+      "name": "campaign",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "Per-campaign Patreon audience gating; grants access to active patrons and the campaign owner.",
+      "dynamic": true,
+      "value_prefix": "https://patreon.arkavo.com/attr/campaign/value/",
+      "value_pattern": "^[0-9]+$",
+      "canonical_form": "ASCII decimal Patreon campaign ID (e.g. 12345678)",
+      "grantor": "composite-ers:patreon",
+      "actions": [
+        "publish",
+        "read"
+      ],
+      "freshness": {
+        "route": "token-claim",
+        "source": "identity.arkavo.net CWT arkavo_entitlements claim (derived from Patreon snapshot)",
+        "refresh": "on CWT mint and session refresh",
+        "expiry": "CWT lifetime (<= 1h)",
+        "revocation_delay": "CWT lifetime plus Patreon snapshot refresh window"
+      },
+      "values": [],
+      "notes": "Resolved as synthetic direct entitlements (allow_direct_entitlements). Publish is granted only to the campaign owner (publish_own_campaign) and requires arkavo-creator/value/publish."
+    },
+    {
+      "fqn": "https://patreon.arkavo.com/attr/campaign-tier",
+      "namespace": "patreon.arkavo.com",
+      "namespace_fqn": "https://patreon.arkavo.com",
+      "name": "campaign-tier",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "Per-tier audience within a Patreon campaign, qualified by campaign ID so one creator's tier never satisfies another's gate.",
+      "dynamic": true,
+      "value_prefix": "https://patreon.arkavo.com/attr/campaign-tier/value/",
+      "value_pattern": "^[0-9]+_[a-z0-9-]+$",
+      "canonical_form": "<campaign_id>_tier-<tier_id> (rename-proof, preferred) or legacy <campaign_id>_<title_slug>",
+      "grantor": "composite-ers:patreon",
+      "actions": [
+        "read"
+      ],
+      "freshness": {
+        "route": "token-claim",
+        "source": "identity.arkavo.net CWT arkavo_entitlements claim (derived from Patreon snapshot)",
+        "refresh": "on CWT mint and session refresh",
+        "expiry": "CWT lifetime (<= 1h)",
+        "revocation_delay": "CWT lifetime plus Patreon snapshot refresh window"
+      },
+      "values": [],
+      "notes": "Resolved as synthetic direct entitlements (allow_direct_entitlements). \"This tier and up\" currently expands into an explicit anyOf value list at seal time; identity mints both legacy title-slug and tier-id forms."
+    },
+    {
+      "fqn": "https://patreon.arkavo.com/attr/classification",
+      "namespace": "patreon.arkavo.com",
+      "namespace_fqn": "https://patreon.arkavo.com",
+      "name": "classification",
+      "rule": "hierarchy",
+      "status": "deprecated",
+      "description": "Retired four-level membership classification hierarchy; nothing grants it.",
+      "dynamic": false,
+      "value_prefix": "https://patreon.arkavo.com/attr/classification/value/",
+      "grantor": "none",
+      "freshness": {
+        "route": "none"
+      },
+      "values": [
+        {
+          "value": "public",
+          "fqn": "https://patreon.arkavo.com/attr/classification/value/public",
+          "status": "deprecated",
+          "description": "Retired public classification value."
+        },
+        {
+          "value": "member",
+          "fqn": "https://patreon.arkavo.com/attr/classification/value/member",
+          "status": "deprecated",
+          "description": "Retired member classification value."
+        },
+        {
+          "value": "paid",
+          "fqn": "https://patreon.arkavo.com/attr/classification/value/paid",
+          "status": "deprecated",
+          "description": "Retired paid classification value."
+        },
+        {
+          "value": "vip",
+          "fqn": "https://patreon.arkavo.com/attr/classification/value/vip",
+          "status": "deprecated",
+          "description": "Retired VIP classification value."
+        }
+      ],
+      "notes": "Deprecated; never reuse. Values are listed lowest-first, which is the reverse of the PDP's lowest-index-is-highest-rank order; kept untouched and ungranted so no sealed item breaks or silently reopens."
+    },
+    {
+      "fqn": "https://patreon.arkavo.com/attr/content-type",
+      "namespace": "patreon.arkavo.com",
+      "namespace_fqn": "https://patreon.arkavo.com",
+      "name": "content-type",
+      "rule": "anyOf",
+      "status": "deprecated",
+      "description": "Retired media-kind tag; nothing grants it.",
+      "dynamic": false,
+      "value_prefix": "https://patreon.arkavo.com/attr/content-type/value/",
+      "grantor": "none",
+      "freshness": {
+        "route": "none"
+      },
+      "values": [
+        {
+          "value": "text",
+          "fqn": "https://patreon.arkavo.com/attr/content-type/value/text",
+          "status": "deprecated",
+          "description": "Retired text content-type value."
+        },
+        {
+          "value": "image",
+          "fqn": "https://patreon.arkavo.com/attr/content-type/value/image",
+          "status": "deprecated",
+          "description": "Retired image content-type value."
+        },
+        {
+          "value": "video",
+          "fqn": "https://patreon.arkavo.com/attr/content-type/value/video",
+          "status": "deprecated",
+          "description": "Retired video content-type value."
+        },
+        {
+          "value": "audio",
+          "fqn": "https://patreon.arkavo.com/attr/content-type/value/audio",
+          "status": "deprecated",
+          "description": "Retired audio content-type value."
+        }
+      ],
+      "notes": "Deprecated; never reuse. Nothing grants this definition."
+    },
+    {
+      "fqn": "https://patreon.arkavo.com/attr/entitlement",
+      "namespace": "patreon.arkavo.com",
+      "namespace_fqn": "https://patreon.arkavo.com",
+      "name": "entitlement",
+      "rule": "allOf",
+      "status": "deprecated",
+      "description": "Retired static Patreon benefit entitlement vocabulary; subject mappings dropped in",
+      "dynamic": false,
+      "value_prefix": "https://patreon.arkavo.com/attr/entitlement/value/",
+      "grantor": "none",
+      "freshness": {
+        "route": "none"
+      },
+      "values": [
+        {
+          "value": "exclusive-content",
+          "fqn": "https://patreon.arkavo.com/attr/entitlement/value/exclusive-content",
+          "status": "deprecated",
+          "description": "Retired exclusive-content value."
+        },
+        {
+          "value": "early-access",
+          "fqn": "https://patreon.arkavo.com/attr/entitlement/value/early-access",
+          "status": "deprecated",
+          "description": "Retired early-access value."
+        },
+        {
+          "value": "behind-the-scenes",
+          "fqn": "https://patreon.arkavo.com/attr/entitlement/value/behind-the-scenes",
+          "status": "deprecated",
+          "description": "Retired behind-the-scenes value."
+        },
+        {
+          "value": "live-stream",
+          "fqn": "https://patreon.arkavo.com/attr/entitlement/value/live-stream",
+          "status": "deprecated",
+          "description": "Retired live-stream value."
+        },
+        {
+          "value": "discord",
+          "fqn": "https://patreon.arkavo.com/attr/entitlement/value/discord",
+          "status": "deprecated",
+          "description": "Retired discord value."
+        }
+      ],
+      "notes": "Deprecated; never reuse. Subject mappings were dropped in opentdf-platform#69; nothing grants it."
+    },
+    {
+      "fqn": "https://patreon.arkavo.com/attr/status",
+      "namespace": "patreon.arkavo.com",
+      "namespace_fqn": "https://patreon.arkavo.com",
+      "name": "status",
+      "rule": "anyOf",
+      "status": "deprecated",
+      "description": "Retired Patreon patronage status vocabulary; subject mappings dropped in",
+      "dynamic": false,
+      "value_prefix": "https://patreon.arkavo.com/attr/status/value/",
+      "grantor": "none",
+      "freshness": {
+        "route": "none"
+      },
+      "values": [
+        {
+          "value": "active",
+          "fqn": "https://patreon.arkavo.com/attr/status/value/active",
+          "status": "deprecated",
+          "description": "Retired active patron status value."
+        },
+        {
+          "value": "declined",
+          "fqn": "https://patreon.arkavo.com/attr/status/value/declined",
+          "status": "deprecated",
+          "description": "Retired declined patron status value."
+        },
+        {
+          "value": "former",
+          "fqn": "https://patreon.arkavo.com/attr/status/value/former",
+          "status": "deprecated",
+          "description": "Retired former patron status value."
+        }
+      ],
+      "notes": "Deprecated; never reuse. Subject mappings were dropped in opentdf-platform#69; nothing grants it."
+    }
+  ],
+  "policy_markers": [
+    {
+      "key": "arkavo:classification",
+      "version": "1",
+      "status": "deprecated",
+      "owner": "Creator / ArkavoMediaKit",
+      "description": "Bound v1 on-device content-safety assessment carried alongside uuid and body inside TDF policy JSON.",
+      "schema": "{\"v\": 1, \"filter\": \"<string>\", \"flagged\": [\"<category>\"]}",
+      "notes": "Superseded for new items by arkavo.net/attr/content-category; readers must continue to parse it for already-sealed recordings. Never reuse this key."
+    },
+    {
+      "key": "arkavo:components",
+      "version": "2",
+      "status": "active",
+      "owner": "arkavo-rs / Creator / ArkavoMediaKit / opentdf-platform KAS",
+      "description": "Bound FairPlay profile v2 component inventory; presence reserves keys for the licensed media key server so platform KAS rewrap refuses with licensed_playback_only.",
+      "schema": "[{\"id\": \"video\"|\"audio\", \"kind\": \"video\"|\"audio\", \"keyBinding\": \"<base64 HMAC>\"}]",
+      "notes": "Enforced by service/kas/access/rewrap.go (reservedPolicyMember) and arks FairPlay KSM."
+    },
+    {
+      "key": "arkavo:fpsProfile",
+      "version": "1",
+      "status": "active",
+      "owner": "arkavo-rs / Creator / ArkavoMediaKit",
+      "description": "Bound FairPlay key-envelope profile identifier selecting the dedicated KSM envelope wrapping flow.",
+      "schema": "\"urn:arkavo:fairplay:key-envelope:1\"",
+      "notes": "Accompanied by arkavo:components, arkavo:mediaIVs, and arkavo:media."
+    },
+    {
+      "key": "arkavo:media",
+      "version": "1",
+      "status": "active",
+      "owner": "arkavo-rs / Creator / ArkavoMediaKit",
+      "description": "Bound HLS encrypted segment SHA-256 inventory authenticated inside a FairPlay key-envelope policy.",
+      "schema": "[{\"name\": \"<hls filename>\", \"sha256\": \"<canonical base64 SHA-256>\"}]"
+    },
+    {
+      "key": "arkavo:mediaIVs",
+      "version": "1",
+      "status": "active",
+      "owner": "arkavo-rs / Creator / ArkavoMediaKit",
+      "description": "Bound per-component base64 16-byte IV map authenticated inside a FairPlay key-envelope policy.",
+      "schema": "{\"<component_id>\": \"<base64 16-byte IV>\"}"
+    }
+  ]
+}

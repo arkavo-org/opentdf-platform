@@ -81,3 +81,39 @@ func TestAttributesEndpoint_FQNPathsDereference(t *testing.T) {
 	status, _ = getJSON(t, srv.URL+"/attr/no-such-attribute")
 	require.Equal(t, http.StatusNotFound, status)
 }
+
+func TestAttributesEndpoint_RegisterServesCanonicalSnapshot(t *testing.T) {
+	srv := attributesTestServer(t)
+
+	status, body := getJSON(t, srv.URL+"/attributes/register")
+	require.Equal(t, http.StatusOK, status)
+	require.InDelta(t, float64(filestore.RegisterSchemaVersion), body["schema_version"], 0)
+	require.NotEmpty(t, body["lifecycle_policy"])
+
+	attrs, ok := body["attributes"].([]any)
+	require.True(t, ok, "attributes array expected: %v", body)
+	require.NotEmpty(t, attrs)
+
+	byFQN := map[string]map[string]any{}
+	for _, raw := range attrs {
+		m, isMap := raw.(map[string]any)
+		require.True(t, isMap)
+		fqn, _ := m["fqn"].(string)
+		byFQN[fqn] = m
+	}
+
+	campaign := byFQN["https://patreon.arkavo.com/attr/campaign"]
+	require.NotNil(t, campaign)
+	require.Equal(t, filestore.StatusActive, campaign["status"])
+	require.Equal(t, true, campaign["dynamic"])
+	require.Equal(t, "https://patreon.arkavo.com/attr/campaign/value/", campaign["value_prefix"])
+	require.NotEmpty(t, campaign["value_pattern"])
+
+	deprecated := byFQN["https://patreon.arkavo.com/attr/classification"]
+	require.NotNil(t, deprecated)
+	require.Equal(t, filestore.StatusDeprecated, deprecated["status"])
+
+	markers, ok := body["policy_markers"].([]any)
+	require.True(t, ok, "policy_markers array expected: %v", body)
+	require.NotEmpty(t, markers)
+}
