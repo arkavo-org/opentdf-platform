@@ -24,8 +24,8 @@ Attribute names and policy markers sit inside the cryptographically bound TDF po
 
 ## Discovery and export for downstream CI
 
-- **Runtime discovery:** when running with `policy_file`, the platform serves the canonical register JSON at `GET /attributes/register` alongside `GET /attributes`, `GET /attr/{name}`, and `GET /attr/{name}/value/{value}` (precomputed once at startup from the exact snapshot the PDP evaluates).
-- **Static export for CI:** deterministic JSON exports live next to the policy files at `examples/config/register.patreon.json` and `examples/config/register.arkavo.json`. Downstream repositories (SDKs, apps, identity, storage node) can verify their compiled attribute prefixes, value patterns, and marker keys against these files in CI.
+- **Runtime discovery:** when running with `policy_file`, the platform serves a public discovery projection of the register at `GET /attributes/register` alongside `GET /attributes`, `GET /attr/{name}`, and `GET /attr/{name}/value/{value}` (precomputed once at startup from the exact snapshot the PDP evaluates). Because `/attributes/register` is unauthenticated, it intentionally omits internal operator metadata (`lifecycle_policy`, `authority`, `grantor`, `actions`, `freshness`, `notes`, `description`, and marker `owner`/`schema`/`notes`).
+- **Static export for CI:** full deterministic JSON exports (including Attribute Practice Statement metadata) live next to the policy files at `examples/config/register.patreon.json` and `examples/config/register.arkavo.json`. Downstream repositories (SDKs, apps, identity, storage node) can verify their compiled attribute prefixes, value patterns, and marker keys against these files in CI.
 
 ## CLI commands (offline, no database)
 

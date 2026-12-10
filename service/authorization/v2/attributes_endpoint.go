@@ -1,6 +1,7 @@
 package authorization
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 // arks reverse proxy):
 //
 //   - GET /attributes                 → every attribute definition
-//   - GET /attributes/register        → canonical attribute register JSON
+//   - GET /attributes/register        → public attribute register discovery JSON
 //   - GET /attr/{name}                → one attribute definition
 //   - GET /attr/{name}/value/{value}  → one attribute value
 //
@@ -32,7 +33,7 @@ import (
 type AttributesEndpoint struct {
 	// Marshaled {"attributes":[...]} listing.
 	listJSON []byte
-	// Marshaled filestore.Register snapshot.
+	// Marshaled publicRegister projection of filestore.Register.
 	registerJSON []byte
 	// FQN path component ("/attr/<name>") → precomputed entry.
 	bySuffix map[string][]attributeEntry
@@ -44,6 +45,50 @@ type attributeEntry struct {
 	attrJSON        []byte
 	// value → marshaled policy.Value.
 	valueJSON map[string][]byte
+}
+
+// publicRegister is the unauthenticated discovery projection served at
+// GET /attributes/register. It intentionally omits internal operator metadata
+// (lifecycle_policy, authority, descriptions, grantor, actions, freshness
+// timings/endpoints, notes, and marker owner/schema/notes), which remain in
+// the policy file and offline `policy register export` output.
+type publicRegister struct {
+	SchemaVersion int               `json:"schema_version"`
+	Namespaces    []publicNamespace `json:"namespaces"`
+	Attributes    []publicAttribute `json:"attributes"`
+	PolicyMarkers []publicMarker    `json:"policy_markers,omitempty"`
+}
+
+type publicNamespace struct {
+	Name   string `json:"name"`
+	FQN    string `json:"fqn"`
+	Status string `json:"status"`
+}
+
+type publicAttribute struct {
+	FQN           string        `json:"fqn"`
+	Namespace     string        `json:"namespace"`
+	NamespaceFQN  string        `json:"namespace_fqn"`
+	Name          string        `json:"name"`
+	Rule          string        `json:"rule"`
+	Status        string        `json:"status"`
+	Dynamic       bool          `json:"dynamic"`
+	ValuePrefix   string        `json:"value_prefix"`
+	ValuePattern  string        `json:"value_pattern,omitempty"`
+	CanonicalForm string        `json:"canonical_form,omitempty"`
+	Values        []publicValue `json:"values"`
+}
+
+type publicValue struct {
+	Value  string `json:"value"`
+	FQN    string `json:"fqn"`
+	Status string `json:"status"`
+}
+
+type publicMarker struct {
+	Key     string `json:"key"`
+	Version string `json:"version,omitempty"`
+	Status  string `json:"status"`
 }
 
 // Definitions are static for the process lifetime (the snapshot loads at
@@ -90,7 +135,7 @@ func NewAttributesEndpoint(store *filestore.Store) (*AttributesEndpoint, error) 
 		e.bySuffix[suffix] = append(e.bySuffix[suffix], entry)
 	}
 	e.listJSON = []byte(fmt.Sprintf(`{"attributes":[%s]}`, strings.Join(parts, ",")))
-	regJSON, err := json.Marshal(store.Register())
+	regJSON, err := marshalPublicRegister(store.Register())
 	if err != nil {
 		return nil, fmt.Errorf("marshal attribute register: %w", err)
 	}
@@ -162,4 +207,70 @@ func writeJSON(w http.ResponseWriter, body []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", attributesCacheControl)
 	_, _ = w.Write(body)
+}
+
+func marshalPublicRegister(reg *filestore.Register) ([]byte, error) {
+	pub := projectPublicRegister(reg)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(pub); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+func projectPublicRegister(reg *filestore.Register) publicRegister {
+	if reg == nil {
+		return publicRegister{
+			SchemaVersion: filestore.RegisterSchemaVersion,
+			Namespaces:    []publicNamespace{},
+			Attributes:    []publicAttribute{},
+		}
+	}
+	pub := publicRegister{
+		SchemaVersion: reg.SchemaVersion,
+		Namespaces:    make([]publicNamespace, 0, len(reg.Namespaces)),
+		Attributes:    make([]publicAttribute, 0, len(reg.Attributes)),
+		PolicyMarkers: make([]publicMarker, 0, len(reg.PolicyMarkers)),
+	}
+	for _, ns := range reg.Namespaces {
+		pub.Namespaces = append(pub.Namespaces, publicNamespace{
+			Name:   ns.Name,
+			FQN:    ns.FQN,
+			Status: ns.Status,
+		})
+	}
+	for i := range reg.Attributes {
+		a := &reg.Attributes[i]
+		vals := make([]publicValue, 0, len(a.Values))
+		for _, v := range a.Values {
+			vals = append(vals, publicValue{
+				Value:  v.Value,
+				FQN:    v.FQN,
+				Status: v.Status,
+			})
+		}
+		pub.Attributes = append(pub.Attributes, publicAttribute{
+			FQN:           a.FQN,
+			Namespace:     a.Namespace,
+			NamespaceFQN:  a.NamespaceFQN,
+			Name:          a.Name,
+			Rule:          a.Rule,
+			Status:        a.Status,
+			Dynamic:       a.Dynamic,
+			ValuePrefix:   a.ValuePrefix,
+			ValuePattern:  a.ValuePattern,
+			CanonicalForm: a.CanonicalForm,
+			Values:        vals,
+		})
+	}
+	for _, m := range reg.PolicyMarkers {
+		pub.PolicyMarkers = append(pub.PolicyMarkers, publicMarker{
+			Key:     m.Key,
+			Version: m.Version,
+			Status:  m.Status,
+		})
+	}
+	return pub
 }

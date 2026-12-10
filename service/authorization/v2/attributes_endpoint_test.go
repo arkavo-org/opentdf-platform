@@ -82,13 +82,26 @@ func TestAttributesEndpoint_FQNPathsDereference(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status)
 }
 
-func TestAttributesEndpoint_RegisterServesCanonicalSnapshot(t *testing.T) {
+func TestAttributesEndpoint_RegisterServesPublicProjection(t *testing.T) {
 	srv := attributesTestServer(t)
 
 	status, body := getJSON(t, srv.URL+"/attributes/register")
 	require.Equal(t, http.StatusOK, status)
 	require.InDelta(t, float64(filestore.RegisterSchemaVersion), body["schema_version"], 0)
-	require.NotEmpty(t, body["lifecycle_policy"])
+
+	// Unauthenticated discovery must not expose internal operator metadata.
+	require.NotContains(t, body, "lifecycle_policy")
+
+	namespaces, ok := body["namespaces"].([]any)
+	require.True(t, ok, "namespaces array expected: %v", body)
+	require.NotEmpty(t, namespaces)
+	for _, raw := range namespaces {
+		ns, isMap := raw.(map[string]any)
+		require.True(t, isMap)
+		require.NotEmpty(t, ns["fqn"])
+		require.NotContains(t, ns, "authority")
+		require.NotContains(t, ns, "description")
+	}
 
 	attrs, ok := body["attributes"].([]any)
 	require.True(t, ok, "attributes array expected: %v", body)
@@ -100,6 +113,12 @@ func TestAttributesEndpoint_RegisterServesCanonicalSnapshot(t *testing.T) {
 		require.True(t, isMap)
 		fqn, _ := m["fqn"].(string)
 		byFQN[fqn] = m
+
+		require.NotContains(t, m, "notes")
+		require.NotContains(t, m, "freshness")
+		require.NotContains(t, m, "grantor")
+		require.NotContains(t, m, "actions")
+		require.NotContains(t, m, "description")
 	}
 
 	campaign := byFQN["https://patreon.arkavo.com/attr/campaign"]
@@ -116,4 +135,13 @@ func TestAttributesEndpoint_RegisterServesCanonicalSnapshot(t *testing.T) {
 	markers, ok := body["policy_markers"].([]any)
 	require.True(t, ok, "policy_markers array expected: %v", body)
 	require.NotEmpty(t, markers)
+	for _, raw := range markers {
+		m, isMap := raw.(map[string]any)
+		require.True(t, isMap)
+		require.NotEmpty(t, m["key"])
+		require.NotContains(t, m, "owner")
+		require.NotContains(t, m, "notes")
+		require.NotContains(t, m, "description")
+		require.NotContains(t, m, "schema")
+	}
 }
