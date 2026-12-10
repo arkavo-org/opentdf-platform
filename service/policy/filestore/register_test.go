@@ -27,7 +27,60 @@ func TestBuildRegister_RejectsInvalidConfigs(t *testing.T) {
 namespaces:
   - name: ""
 `,
-			wantErr: "missing name",
+			wantErr: "name missing",
+		},
+		{
+			name: "padded namespace name",
+			yaml: `
+namespaces:
+  - name: "example.com "
+`,
+			wantErr: "leading or trailing whitespace",
+		},
+		{
+			name: "padded namespace fqn",
+			yaml: `
+namespaces:
+  - name: example.com
+    fqn: " https://example.com"
+`,
+			wantErr: "leading or trailing whitespace",
+		},
+		{
+			name: "padded attribute name",
+			yaml: `
+namespaces:
+  - name: example.com
+attributes:
+  - namespace: example.com
+    name: "role "
+    rule: anyOf
+    values: [{value: a}]
+`,
+			wantErr: "leading or trailing whitespace",
+		},
+		{
+			name: "padded attribute value",
+			yaml: `
+namespaces:
+  - name: example.com
+attributes:
+  - namespace: example.com
+    name: role
+    rule: anyOf
+    values: [{value: " a"}]
+`,
+			wantErr: "leading or trailing whitespace",
+		},
+		{
+			name: "padded policy marker key",
+			yaml: `
+namespaces:
+  - name: example.com
+policy_markers:
+  - key: "arkavo:test "
+`,
+			wantErr: "leading or trailing whitespace",
 		},
 		{
 			name: "duplicate namespace",
@@ -184,7 +237,7 @@ namespaces:
 policy_markers:
   - key: ""
 `,
-			wantErr: "missing key",
+			wantErr: "key missing",
 		},
 		{
 			name: "duplicate policy marker",
@@ -275,13 +328,16 @@ func TestRegister_ValidateValueFQN(t *testing.T) {
 		wantErr string
 	}{
 		{"https://patreon.arkavo.com/attr/campaign/value/not-digits", "does not match pattern"},
+		{"https://patreon.arkavo.com/attr/campaign-tier/value/123_gold-", "not a valid OpenTDF attribute value FQN"},
+		{"https://patreon.arkavo.com/attr/campaign", "must have form"},
 		{"https://arkavo.net/attr/creator/value/3F1C9E2A-7B4D-4E8F-9A21-5C6D7E8F9A0B", "does not match pattern"},
 		{"https://arkavo.net/attr/content-category/value/gore", "not in attribute"},
-		{"https://arkavo.net/attr/content-category/value/None", "canonical case"},
-		{"https://Arkavo.Net/attr/content-category/value/none", "must be lowercase"},
+		{"https://arkavo.net/attr/content-category/value/None", "canonical FQN"},
+		{"https://Arkavo.Net/attr/content-category/value/none", "canonical lowercase"},
+		{"https://arkavo.net/attr/content-category/VALUE/none", "canonical lowercase"},
 		{"https://patreon.arkavo.com/attr/content-category/value/none", "unknown attribute"},
-		{"https://patreon.arkavo.com/attr/campaign/value/123/extra", "extra path segment"},
-		{"not-an-fqn", "must have form"},
+		{"https://patreon.arkavo.com/attr/campaign/value/123/extra", "not a valid OpenTDF attribute value FQN"},
+		{"not-an-fqn", "not a valid OpenTDF attribute value FQN"},
 	}
 	for _, tc := range invalid {
 		err := reg.ValidateValueFQN(tc.fqn, false)
@@ -294,6 +350,75 @@ func TestRegister_ValidateValueFQN(t *testing.T) {
 	const deprecatedFQN = "https://patreon.arkavo.com/attr/classification/value/paid"
 	require.Error(t, reg.ValidateValueFQN(deprecatedFQN, false))
 	require.NoError(t, reg.ValidateValueFQN(deprecatedFQN, true))
+}
+
+func TestRegister_ValidateValueFQN_EdgeCases(t *testing.T) {
+	t.Parallel()
+
+	const policyYAML = `
+namespaces:
+  - name: active.example
+    status: active
+  - name: retired.example
+    status: deprecated
+  - name: paused.example
+    status: inert
+attributes:
+  - namespace: active.example
+    name: tier
+    rule: anyOf
+    values:
+      - value: Gold
+  - namespace: active.example
+    name: permissive-dyn
+    rule: anyOf
+    dynamic: true
+    value_pattern: '^[a-z0-9-]+$'
+    values: []
+  - namespace: retired.example
+    name: item
+    rule: anyOf
+    status: active
+    values:
+      - value: ok
+        status: active
+  - namespace: paused.example
+    name: item
+    rule: anyOf
+    status: active
+    values:
+      - value: ok
+        status: active
+`
+	p := filepath.Join(t.TempDir(), "policy.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(policyYAML), 0o600))
+	reg, err := filestore.LoadRegister(p)
+	require.NoError(t, err)
+
+	// Mixed-case declared value ("Gold") exports canonical lowercase FQN, which
+	// must pass validation while the display spelling fails with canonical FQN.
+	require.NoError(t, reg.ValidateValueFQN("https://active.example/attr/tier/value/gold", false))
+	err = reg.ValidateValueFQN("https://active.example/attr/tier/value/Gold", false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "must match canonical FQN")
+
+	// Trailing hyphen is rejected by PDP identifier.Parse even when value_pattern allows it.
+	err = reg.ValidateValueFQN("https://active.example/attr/permissive-dyn/value/abc-", false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not a valid OpenTDF attribute value FQN")
+	require.NoError(t, reg.ValidateValueFQN("https://active.example/attr/permissive-dyn/value/abc-1", false))
+
+	// Deprecated or inert parent namespace blocks sealer mode even when the
+	// attribute and value remain active, while reader mode accepts it.
+	for _, fqn := range []string{
+		"https://retired.example/attr/item/value/ok",
+		"https://paused.example/attr/item/value/ok",
+	} {
+		err = reg.ValidateValueFQN(fqn, false)
+		require.Error(t, err, "sealer mode must reject %s", fqn)
+		require.Contains(t, err.Error(), "namespace")
+		require.NoError(t, reg.ValidateValueFQN(fqn, true), "reader mode must accept %s", fqn)
+	}
 }
 
 func TestCheckLifecycle(t *testing.T) {
@@ -472,6 +597,131 @@ attributes: []
 		}
 		require.True(t, codes["namespace_removed"], "violations: %v", violations)
 		require.True(t, codes["attribute_removed"], "violations: %v", violations)
+	})
+
+	t.Run("deprecation is terminal, pattern changes and marker case renames detected", func(t *testing.T) {
+		t.Parallel()
+		const strictBase = `
+namespaces:
+  - name: core.example
+    status: active
+  - name: old.example
+    status: deprecated
+  - name: staging.example
+    status: inert
+attributes:
+  - namespace: core.example
+    name: campaign
+    rule: anyOf
+    dynamic: true
+    value_pattern: '^[0-9]+$'
+    values: []
+  - namespace: core.example
+    name: retired
+    rule: anyOf
+    status: deprecated
+    values:
+      - value: old
+        status: deprecated
+  - namespace: staging.example
+    name: future
+    rule: anyOf
+    status: inert
+    values:
+      - value: v1
+        status: inert
+policy_markers:
+  - key: arkavo:v1
+    status: deprecated
+  - key: arkavo:fpsProfile
+    status: active
+`
+		// Initially inert names may transition to active cleanly.
+		const activateInert = `
+namespaces:
+  - name: core.example
+    status: active
+  - name: old.example
+    status: deprecated
+  - name: staging.example
+    status: active
+attributes:
+  - namespace: core.example
+    name: campaign
+    rule: anyOf
+    dynamic: true
+    value_pattern: '^[0-9]+$'
+    values: []
+  - namespace: core.example
+    name: retired
+    rule: anyOf
+    status: deprecated
+    values:
+      - value: old
+        status: deprecated
+  - namespace: staging.example
+    name: future
+    rule: anyOf
+    status: active
+    values:
+      - value: v1
+        status: active
+policy_markers:
+  - key: arkavo:v1
+    status: deprecated
+  - key: arkavo:fpsProfile
+    status: active
+`
+		require.Empty(t, filestore.CheckLifecycle(loadInline(t, strictBase), loadInline(t, activateInert)))
+
+		// Transitioning deprecated -> inert, mutating established value_pattern,
+		// and case-only renaming a policy marker must all be rejected.
+		const badTransitions = `
+namespaces:
+  - name: core.example
+    status: active
+  - name: old.example
+    status: inert
+  - name: staging.example
+    status: inert
+attributes:
+  - namespace: core.example
+    name: campaign
+    rule: anyOf
+    dynamic: true
+    value_pattern: '^[0-9]{8}$'
+    values: []
+  - namespace: core.example
+    name: retired
+    rule: anyOf
+    status: inert
+    values:
+      - value: old
+        status: inert
+  - namespace: staging.example
+    name: future
+    rule: anyOf
+    status: inert
+    values:
+      - value: v1
+        status: inert
+policy_markers:
+  - key: arkavo:v1
+    status: inert
+  - key: arkavo:fpsprofile
+    status: active
+`
+		violations := filestore.CheckLifecycle(loadInline(t, strictBase), loadInline(t, badTransitions))
+		codes := map[string]bool{}
+		for _, v := range violations {
+			codes[v.Code] = true
+		}
+		require.True(t, codes["namespace_reused"], "violations: %v", violations)
+		require.True(t, codes["attribute_reused"], "violations: %v", violations)
+		require.True(t, codes["value_reused"], "violations: %v", violations)
+		require.True(t, codes["marker_reused"], "violations: %v", violations)
+		require.True(t, codes["value_pattern_changed"], "violations: %v", violations)
+		require.True(t, codes["marker_removed"], "violations: %v", violations)
 	})
 }
 

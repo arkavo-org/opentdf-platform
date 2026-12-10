@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/opentdf/platform/lib/identifier"
 	"github.com/opentdf/platform/protocol/go/policy"
 )
 
@@ -286,39 +287,55 @@ func (r *Register) ValidateStrict() []error {
 	return errs
 }
 
-// ValidateValueFQN checks that rawFQN names a defined attribute and a valid
-// value under this register. When allowDeprecated is false, deprecated and
-// inert definitions or values are rejected (appropriate for sealers).
+// ValidateValueFQN checks that rawFQN is structurally valid for the PDP, names
+// a defined attribute, and carries a valid value under this register. When
+// allowDeprecated is false, deprecated and inert namespaces, definitions, or
+// values are rejected (appropriate for sealers).
 func (r *Register) ValidateValueFQN(rawFQN string, allowDeprecated bool) error {
 	if r == nil {
 		return errors.New("filestore: nil register")
 	}
-	idx := strings.LastIndex(rawFQN, "/value/")
-	if idx <= 0 || idx+len("/value/") >= len(rawFQN) {
+	parsed, err := identifier.Parse[*identifier.FullyQualifiedAttribute](rawFQN)
+	if err != nil {
+		return fmt.Errorf("value FQN %q is not a valid OpenTDF attribute value FQN: %w", rawFQN, err)
+	}
+	if parsed.Value == "" {
 		return fmt.Errorf("value FQN %q must have form https://<namespace>/attr/<name>/value/<value>", rawFQN)
 	}
-	attrFQN := rawFQN[:idx]
-	val := rawFQN[idx+len("/value/"):]
-	if strings.Contains(val, "/") {
-		return fmt.Errorf("value FQN %q has extra path segment in value %q", rawFQN, val)
-	}
-	lowerAttr := strings.ToLower(attrFQN)
-	if attrFQN != lowerAttr {
-		return fmt.Errorf("value FQN %q attribute prefix must be lowercase %q", rawFQN, lowerAttr)
-	}
 
-	attr := r.findAttribute(lowerAttr)
-	if attr == nil {
-		return fmt.Errorf("value FQN %q references unknown attribute %q", rawFQN, lowerAttr)
+	canonicalAttrFQN := "https://" + parsed.Namespace + "/attr/" + parsed.Name
+	canonicalPrefix := canonicalAttrFQN + "/value/"
+	if !strings.HasPrefix(rawFQN, canonicalPrefix) {
+		return fmt.Errorf("value FQN %q attribute prefix must be canonical lowercase %q", rawFQN, canonicalPrefix)
 	}
-	if !allowDeprecated && attr.Status != StatusActive {
-		return fmt.Errorf("value FQN %q uses %s attribute %q (not active for new sealing)", rawFQN, attr.Status, attr.FQN)
+	val := rawFQN[len(canonicalPrefix):]
+
+	attr := r.findAttribute(canonicalAttrFQN)
+	if attr == nil {
+		return fmt.Errorf("value FQN %q references unknown attribute %q", rawFQN, canonicalAttrFQN)
+	}
+	if !allowDeprecated {
+		if ns := r.findNamespace(attr.NamespaceFQN); ns != nil && ns.Status != StatusActive {
+			return fmt.Errorf("value FQN %q uses %s namespace %q (not active for new sealing)", rawFQN, ns.Status, ns.FQN)
+		}
+		if attr.Status != StatusActive {
+			return fmt.Errorf("value FQN %q uses %s attribute %q (not active for new sealing)", rawFQN, attr.Status, attr.FQN)
+		}
 	}
 
 	if attr.Dynamic {
 		return r.validateDynamicValue(rawFQN, attr, val)
 	}
-	return validateEnumeratedValue(rawFQN, attr, val, allowDeprecated)
+	return validateEnumeratedValue(rawFQN, attr, allowDeprecated)
+}
+
+func (r *Register) findNamespace(fqn string) *RegisterNamespace {
+	for i := range r.Namespaces {
+		if r.Namespaces[i].FQN == fqn {
+			return &r.Namespaces[i]
+		}
+	}
+	return nil
 }
 
 func (r *Register) findAttribute(fqn string) *RegisterAttribute {
@@ -351,28 +368,31 @@ func (r *Register) validateDynamicValue(rawFQN string, attr *RegisterAttribute, 
 	return nil
 }
 
-func validateEnumeratedValue(rawFQN string, attr *RegisterAttribute, val string, allowDeprecated bool) error {
+func validateEnumeratedValue(rawFQN string, attr *RegisterAttribute, allowDeprecated bool) error {
 	for _, v := range attr.Values {
-		if v.Value == val {
+		if rawFQN == v.FQN {
 			if !allowDeprecated && v.Status != StatusActive {
-				return fmt.Errorf("value FQN %q uses %s value %q (not active for new sealing)", rawFQN, v.Status, v.Value)
+				return fmt.Errorf("value FQN %q uses %s value %q (not active for new sealing)", rawFQN, v.Status, v.FQN)
 			}
 			return nil
 		}
-		if strings.EqualFold(v.Value, val) {
-			return fmt.Errorf("value FQN %q value %q must match canonical case %q", rawFQN, val, v.Value)
+		if strings.EqualFold(rawFQN, v.FQN) {
+			return fmt.Errorf("value FQN %q must match canonical FQN %q", rawFQN, v.FQN)
 		}
 	}
-	return fmt.Errorf("value FQN %q value %q is not in attribute %q allowed values", rawFQN, val, attr.FQN)
+	return fmt.Errorf("value FQN %q is not in attribute %q allowed values", rawFQN, attr.FQN)
 }
 
 func buildRegisterNamespaces(defs []NamespaceDef, reg *Register) (map[string]RegisterNamespace, error) {
 	nsByName := make(map[string]RegisterNamespace, len(defs))
 	for i, def := range defs {
-		name := strings.ToLower(strings.TrimSpace(def.Name))
-		if name == "" {
-			return nil, fmt.Errorf("filestore: namespace at index %d missing name", i)
+		if err := checkIdentifier(fmt.Sprintf("namespace at index %d name", i), def.Name); err != nil {
+			return nil, err
 		}
+		if def.FQN != "" && def.FQN != strings.TrimSpace(def.FQN) {
+			return nil, fmt.Errorf("filestore: namespace %q fqn %q must not have leading or trailing whitespace", def.Name, def.FQN)
+		}
+		name := strings.ToLower(def.Name)
 		if _, dup := nsByName[name]; dup {
 			return nil, fmt.Errorf("filestore: duplicate namespace %q", name)
 		}
@@ -380,7 +400,7 @@ func buildRegisterNamespaces(defs []NamespaceDef, reg *Register) (map[string]Reg
 		if err != nil {
 			return nil, fmt.Errorf("filestore: namespace %q: %w", def.Name, err)
 		}
-		fqn := strings.ToLower(strings.TrimSpace(def.FQN))
+		fqn := strings.ToLower(def.FQN)
 		if fqn == "" {
 			fqn = "https://" + name
 		}
@@ -418,11 +438,14 @@ func buildSingleRegisterAttribute(
 	seenAttrs map[string]bool,
 ) (RegisterAttribute, *regexp.Regexp, error) {
 	var zero RegisterAttribute
-	name := strings.TrimSpace(def.Name)
-	if name == "" {
-		return zero, nil, fmt.Errorf("filestore: attribute in namespace %q missing name", def.Namespace)
+	if err := checkIdentifier(fmt.Sprintf("attribute in namespace %q name", def.Namespace), def.Name); err != nil {
+		return zero, nil, err
 	}
-	ns, ok := nsByName[strings.ToLower(strings.TrimSpace(def.Namespace))]
+	if err := checkIdentifier(fmt.Sprintf("attribute %q namespace", def.Name), def.Namespace); err != nil {
+		return zero, nil, err
+	}
+	name := def.Name
+	ns, ok := nsByName[strings.ToLower(def.Namespace)]
 	if !ok {
 		return zero, nil, fmt.Errorf("filestore: attribute %q references unknown namespace %q", def.Name, def.Namespace)
 	}
@@ -499,10 +522,10 @@ func buildRegisterValues(attrFQN string, defs []AttrValueDef, pattern *regexp.Re
 	out := make([]RegisterValue, 0, len(defs))
 	seen := make(map[string]bool, len(defs))
 	for i, v := range defs {
-		val := strings.TrimSpace(v.Value)
-		if val == "" {
-			return nil, fmt.Errorf("filestore: attribute %q value at index %d missing value", attrFQN, i)
+		if err := checkIdentifier(fmt.Sprintf("attribute %q value at index %d", attrFQN, i), v.Value); err != nil {
+			return nil, err
 		}
+		val := v.Value
 		lowerVal := strings.ToLower(val)
 		if seen[lowerVal] {
 			return nil, fmt.Errorf("filestore: attribute %q duplicate value %q", attrFQN, val)
@@ -529,10 +552,10 @@ func buildRegisterValues(attrFQN string, defs []AttrValueDef, pattern *regexp.Re
 func buildRegisterMarkers(defs []PolicyMarkerDef, reg *Register) error {
 	seen := make(map[string]bool, len(defs))
 	for i, def := range defs {
-		key := strings.TrimSpace(def.Key)
-		if key == "" {
-			return fmt.Errorf("filestore: policy_marker at index %d missing key", i)
+		if err := checkIdentifier(fmt.Sprintf("policy_marker at index %d key", i), def.Key); err != nil {
+			return err
 		}
+		key := def.Key
 		lowerKey := strings.ToLower(key)
 		if seen[lowerKey] {
 			return fmt.Errorf("filestore: duplicate policy_marker %q", key)
@@ -552,6 +575,16 @@ func buildRegisterMarkers(defs []PolicyMarkerDef, reg *Register) error {
 			Schema:      strings.TrimSpace(def.Schema),
 			Notes:       strings.TrimSpace(def.Notes),
 		})
+	}
+	return nil
+}
+
+func checkIdentifier(kind, raw string) error {
+	if raw == "" {
+		return fmt.Errorf("filestore: %s missing", kind)
+	}
+	if raw != strings.TrimSpace(raw) {
+		return fmt.Errorf("filestore: %s %q must not have leading or trailing whitespace", kind, raw)
 	}
 	return nil
 }
@@ -632,11 +665,11 @@ func checkNamespaceLifecycle(baseline, candidate []RegisterNamespace) []Lifecycl
 			})
 			continue
 		}
-		if oldNS.Status == StatusDeprecated && newNS.Status == StatusActive {
+		if oldNS.Status == StatusDeprecated && newNS.Status != StatusDeprecated {
 			out = append(out, LifecycleViolation{
 				Code:    "namespace_reused",
 				Target:  oldNS.FQN,
-				Message: "deprecated namespace was reactivated; retired names must never be reused",
+				Message: fmt.Sprintf("deprecated namespace transitioned to %q; deprecation is terminal and retired names must never be reused", newNS.Status),
 			})
 		}
 	}
@@ -660,11 +693,11 @@ func checkAttributeLifecycle(baseline, candidate []RegisterAttribute) []Lifecycl
 			})
 			continue
 		}
-		if oldAttr.Status == StatusDeprecated && newAttr.Status == StatusActive {
+		if oldAttr.Status == StatusDeprecated && newAttr.Status != StatusDeprecated {
 			out = append(out, LifecycleViolation{
 				Code:    "attribute_reused",
 				Target:  oldAttr.FQN,
-				Message: "deprecated attribute was reactivated; retired names must never be reused",
+				Message: fmt.Sprintf("deprecated attribute transitioned to %q; deprecation is terminal and retired names must never be reused", newAttr.Status),
 			})
 		}
 		if oldAttr.Rule != newAttr.Rule {
@@ -679,6 +712,13 @@ func checkAttributeLifecycle(baseline, candidate []RegisterAttribute) []Lifecycl
 				Code:    "attribute_dynamic_changed",
 				Target:  oldAttr.FQN,
 				Message: fmt.Sprintf("dynamic changed from %t to %t", oldAttr.Dynamic, newAttr.Dynamic),
+			})
+		}
+		if oldAttr.Dynamic && newAttr.Dynamic && oldAttr.ValuePattern != "" && oldAttr.ValuePattern != newAttr.ValuePattern {
+			out = append(out, LifecycleViolation{
+				Code:    "value_pattern_changed",
+				Target:  oldAttr.FQN,
+				Message: fmt.Sprintf("dynamic value_pattern changed from %q to %q; changing an established pattern can reject previously sealed values (introduce a new definition instead)", oldAttr.ValuePattern, newAttr.ValuePattern),
 			})
 		}
 		out = append(out, checkValueLifecycle(oldAttr, &newAttr)...)
@@ -704,11 +744,11 @@ func checkValueLifecycle(oldAttr, newAttr *RegisterAttribute) []LifecycleViolati
 			})
 			continue
 		}
-		if oldVal.Status == StatusDeprecated && newAttr.Values[pos].Status == StatusActive {
+		if oldVal.Status == StatusDeprecated && newAttr.Values[pos].Status != StatusDeprecated {
 			out = append(out, LifecycleViolation{
 				Code:    "value_reused",
 				Target:  oldVal.FQN,
-				Message: "deprecated value was reactivated; retired names must never be reused",
+				Message: fmt.Sprintf("deprecated value transitioned to %q; deprecation is terminal and retired names must never be reused", newAttr.Values[pos].Status),
 			})
 		}
 		if oldAttr.Rule == ruleHierarchy && newAttr.Rule == ruleHierarchy {
@@ -729,13 +769,15 @@ func checkValueLifecycle(oldAttr, newAttr *RegisterAttribute) []LifecycleViolati
 }
 
 func checkMarkerLifecycle(baseline, candidate []RegisterMarker) []LifecycleViolation {
+	// Compare exact JSON member spelling: a case-only rename produces a
+	// different JSON key on sealed policies.
 	candByKey := make(map[string]RegisterMarker, len(candidate))
 	for _, m := range candidate {
-		candByKey[strings.ToLower(m.Key)] = m
+		candByKey[m.Key] = m
 	}
 	var out []LifecycleViolation
 	for _, oldM := range baseline {
-		newM, ok := candByKey[strings.ToLower(oldM.Key)]
+		newM, ok := candByKey[oldM.Key]
 		if !ok {
 			out = append(out, LifecycleViolation{
 				Code:    "marker_removed",
@@ -744,11 +786,11 @@ func checkMarkerLifecycle(baseline, candidate []RegisterMarker) []LifecycleViola
 			})
 			continue
 		}
-		if oldM.Status == StatusDeprecated && newM.Status == StatusActive {
+		if oldM.Status == StatusDeprecated && newM.Status != StatusDeprecated {
 			out = append(out, LifecycleViolation{
 				Code:    "marker_reused",
 				Target:  oldM.Key,
-				Message: "deprecated policy marker was reactivated; retired marker keys must never be reused",
+				Message: fmt.Sprintf("deprecated policy marker transitioned to %q; deprecation is terminal and retired marker keys must never be reused", newM.Status),
 			})
 		}
 	}

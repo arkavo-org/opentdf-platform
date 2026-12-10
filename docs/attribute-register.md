@@ -19,8 +19,8 @@ Attribute names and policy markers sit inside the cryptographically bound TDF po
 
 1. **Change by addition.** Never rename or delete a namespace, attribute definition, listed value, or policy marker that may appear on sealed data.
 2. **Deprecate instead of deleting.** Set `status: deprecated` to stop sealers from emitting a name while keeping the definition present in the PDP snapshot (deprecated attributes remain active in `filestore.Store` so already-sealed items keep resolving).
-3. **Never reuse a retired name.** Moving any namespace, attribute, value, or marker from `deprecated` back to `active` is rejected by lifecycle checks.
-4. **Never mutate rules or hierarchy order in place.** Changing `anyOf`/`allOf`/`hierarchy`, toggling `dynamic`, or reordering existing hierarchy values retroactively alters access to sealed items; introduce a new definition instead.
+3. **Never reuse a retired name.** Deprecation is terminal: transitioning any namespace, attribute, value, or marker out of `deprecated` (to `active` or `inert`) is rejected by lifecycle checks.
+4. **Never mutate rules, patterns, or hierarchy order in place.** Changing `anyOf`/`allOf`/`hierarchy`, toggling `dynamic`, changing an established dynamic `value_pattern`, renaming a policy marker key (including case-only changes), or reordering existing hierarchy values retroactively alters access or breaks validation for sealed items; introduce a new definition instead.
 
 ## Discovery and export for downstream CI
 

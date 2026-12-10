@@ -28,9 +28,9 @@
       "freshness": {
         "route": "token-claim",
         "source": "identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents",
-        "refresh": "on CWT mint/refresh; live agent status check for agent subjects",
+        "refresh": "on CWT mint/refresh; agent_status re-checked per fresh decision (allowing answer cached <= 5s; already-sealed arkavo_evidence chains are not re-checked)",
         "expiry": "CWT lifetime (<= 15m for agents, <= 1h for humans)",
-        "revocation_delay": "immediate on agent quarantine via agent_status; CWT lifetime for human claims"
+        "revocation_delay": "<= 5s on fresh decisions when constraints.agent_status is enabled (allowing answer cached min(valid_until - now, 5s); already-sealed arkavo_evidence stands until token exp, <= 15m for agents); CWT lifetime (<= 1h) for human claims"
       },
       "values": [
         {
@@ -124,9 +124,9 @@
       "freshness": {
         "route": "token-claim",
         "source": "identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents",
-        "refresh": "on CWT mint/refresh; live agent status check for agent subjects",
+        "refresh": "on CWT mint/refresh; agent_status re-checked per fresh decision (allowing answer cached <= 5s; already-sealed arkavo_evidence chains are not re-checked)",
         "expiry": "CWT lifetime (<= 15m for agents, <= 1h for humans)",
-        "revocation_delay": "immediate on agent quarantine via agent_status; CWT lifetime for human claims"
+        "revocation_delay": "<= 5s on fresh decisions when constraints.agent_status is enabled (allowing answer cached min(valid_until - now, 5s); already-sealed arkavo_evidence stands until token exp, <= 15m for agents); CWT lifetime (<= 1h) for human claims"
       },
       "values": [
         {
@@ -160,9 +160,9 @@
       "freshness": {
         "route": "token-claim",
         "source": "identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents",
-        "refresh": "on CWT mint/refresh; live agent status check for agent subjects",
+        "refresh": "on CWT mint/refresh; agent_status re-checked per fresh decision (allowing answer cached <= 5s; already-sealed arkavo_evidence chains are not re-checked)",
         "expiry": "CWT lifetime (<= 15m for agents, <= 1h for humans)",
-        "revocation_delay": "immediate on agent quarantine via agent_status; CWT lifetime for human claims"
+        "revocation_delay": "<= 5s on fresh decisions when constraints.agent_status is enabled (allowing answer cached min(valid_until - now, 5s); already-sealed arkavo_evidence stands until token exp, <= 15m for agents); CWT lifetime (<= 1h) for human claims"
       },
       "values": [
         {

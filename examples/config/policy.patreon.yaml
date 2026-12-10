@@ -171,7 +171,7 @@ attributes:
     status: active
     description: Per-tier audience within a Patreon campaign, qualified by campaign ID so one creator's tier never satisfies another's gate.
     dynamic: true
-    value_pattern: '^[0-9]+_[a-z0-9-]+$'
+    value_pattern: '^[0-9]+_[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
     canonical_form: '<campaign_id>_tier-<tier_id> (rename-proof, preferred) or legacy <campaign_id>_<title_slug>'
     grantor: composite-ers:patreon
     actions:
@@ -198,10 +198,10 @@ attributes:
       - publish
     freshness:
       route: token-claim
-      source: identity.arkavo.net CWT arkavo_entitlements claim, narrowed by arks constraints.publishing_status
-      refresh: on CWT mint/refresh; moderation suspension lookup cached <= 5s
+      source: identity.arkavo.net CWT arkavo_entitlements claim, optionally narrowed by arks constraints.publishing_status
+      refresh: on CWT mint/refresh; when constraints.publishing_status is enabled, suspension lookup cached <= 5s (not re-checked on already-sealed arkavo_evidence)
       expiry: CWT lifetime (<= 1h)
-      revocation_delay: <= 5s for moderation suspension; CWT lifetime for billing lapse
+      revocation_delay: <= 5s on fresh decisions when constraints.publishing_status is enabled (disabled by default in opentdf-patreon-prod.yaml; already-sealed arkavo_evidence lasts until evidence expiry); CWT lifetime (<= 1h) for billing lapse or when publishing_status is disabled
     notes: >-
       Withheld while arks reports the creator suspended
       (constraints.publishing_status). Historically resides in the
@@ -226,10 +226,10 @@ attributes:
       - publish
     freshness:
       route: token-claim
-      source: identity.arkavo.net CWT verified person account UUID (own-account rule), narrowed by publishing_status on publish
-      refresh: per decision from verified person token; suspension lookup cached <= 5s
+      source: identity.arkavo.net CWT verified person account UUID (own-account rule), optionally narrowed by constraints.publishing_status on publish
+      refresh: per decision from verified person token; when constraints.publishing_status is enabled, publish suspension lookup cached <= 5s (not re-checked on already-sealed arkavo_evidence)
       expiry: CWT lifetime (<= 1h)
-      revocation_delay: CWT lifetime (<= 5s for publish suspension)
+      revocation_delay: CWT lifetime (<= 1h); for publish when constraints.publishing_status is enabled, <= 5s on fresh decisions (disabled by default in opentdf-patreon-prod.yaml; already-sealed arkavo_evidence lasts until evidence expiry)
     notes: >-
       Persons only. Definitions combine as AND, so sealers tag a TDF with either
       campaign, creator, purchase, or official — never more than one audience
@@ -243,12 +243,12 @@ attributes:
     rule: allOf
     status: active
     description: Content-safety categories recorded by on-device assessment at seal time (opentdf-platform#58).
-    grantor: composite-ers:fixed
+    grantor: composite-ers:content-category
     actions:
       - read
     freshness:
       route: fixed-config
-      source: platform composite ERS fixed source
+      source: platform composite ERS fixed source "content-category"
       refresh: platform configuration reload / deployment
       expiry: none (static per deployment)
       revocation_delay: next platform deployment
@@ -278,13 +278,13 @@ attributes:
     dynamic: true
     value_pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     canonical_form: bare lowercase hyphenated publisher account UUID
-    grantor: composite-ers:fixed
+    grantor: composite-ers:official
     actions:
       - read
       - publish
     freshness:
       route: fixed-config
-      source: platform composite ERS fixed source (configured values and publishers)
+      source: platform composite ERS fixed source "official" (configured values and publishers)
       refresh: platform configuration reload / deployment
       expiry: none (static per deployment)
       revocation_delay: next platform deployment
@@ -310,10 +310,10 @@ attributes:
       - publish
     freshness:
       route: live-lookup
-      source: identity.arkavo.net GET /accounts/{buyer}/purchases/{creator} (buyers) and own-account rule (creator)
-      refresh: live lookup per decision with bounded positive/negative cache (<= 5s)
+      source: identity.arkavo.net GET /accounts/{buyer}/purchases/{creator} (buyers) and own-account rule (creator), optionally narrowed by constraints.publishing_status on publish
+      refresh: "buyers: live lookup per decision with bounded positive/negative cache (<= 5s); creator publish: when constraints.publishing_status is enabled, suspension lookup cached <= 5s (not re-checked on already-sealed arkavo_evidence)"
       expiry: purchase expires_at returned by identity (capped by cache_ttl <= 5s)
-      revocation_delay: <= 5s (purchase_lookup cache_ttl and publishing_status cache_ttl)
+      revocation_delay: "buyers: <= 5s (purchase_lookup cache_ttl, including sealed evidence via grant expiry); creator publish: <= 5s on fresh decisions when constraints.publishing_status is enabled (disabled by default in opentdf-patreon-prod.yaml; already-sealed arkavo_evidence lasts until evidence expiry)"
     notes: >-
       Persons only. With purchase_lookup unset, only the creator's own value is
       granted. publishing_status strips publish while arks reports the creator
