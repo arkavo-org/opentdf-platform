@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "lifecycle_policy": "Append-only vocabulary for sealed TDF data and agent delegations. Never rename, delete, or reuse any namespace, attribute definition, or listed value that may exist on sealed data, and never reorder existing hierarchy values. Retire names by setting status to deprecated.",
+  "namespaces": [
+    {
+      "name": "arkavo.ai",
+      "fqn": "https://arkavo.ai",
+      "status": "active",
+      "authority": "Arkavo identity plane (identity.arkavo.net and platform composite ERS)",
+      "description": "Agent delegation, TDF operation, mesh role, and data-classification vocabulary."
+    }
+  ],
+  "attributes": [
+    {
+      "fqn": "https://arkavo.ai/attr/action",
+      "namespace": "arkavo.ai",
+      "namespace_fqn": "https://arkavo.ai",
+      "name": "action",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "Agent delegation action vocabulary (authnz-rs HUMAN_DELEGABLE / stored entitlements).",
+      "dynamic": false,
+      "value_prefix": "https://arkavo.ai/attr/action/value/",
+      "grantor": "composite-ers:tdf",
+      "actions": [
+        "read"
+      ],
+      "freshness": {
+        "route": "token-claim",
+        "source": "identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents",
+        "refresh": "on CWT mint/refresh; agent_status re-checked per fresh decision (allowing answer cached <= 5s; already-sealed arkavo_evidence chains are not re-checked)",
+        "expiry": "CWT lifetime (<= 15m for agents, <= 1h for humans)",
+        "revocation_delay": "<= 5s on fresh decisions when constraints.agent_status is enabled (allowing answer cached min(valid_until - now, 5s); already-sealed arkavo_evidence stands until token exp, <= 15m for agents); CWT lifetime (<= 1h) for human claims"
+      },
+      "values": [
+        {
+          "value": "read",
+          "fqn": "https://arkavo.ai/attr/action/value/read",
+          "status": "active",
+          "description": "Delegated read permission."
+        },
+        {
+          "value": "write",
+          "fqn": "https://arkavo.ai/attr/action/value/write",
+          "status": "active",
+          "description": "Delegated write permission."
+        },
+        {
+          "value": "execute",
+          "fqn": "https://arkavo.ai/attr/action/value/execute",
+          "status": "active",
+          "description": "Delegated execution permission."
+        },
+        {
+          "value": "delegate",
+          "fqn": "https://arkavo.ai/attr/action/value/delegate",
+          "status": "active",
+          "description": "Delegated re-delegation permission."
+        },
+        {
+          "value": "admin",
+          "fqn": "https://arkavo.ai/attr/action/value/admin",
+          "status": "active",
+          "description": "Administrative delegation permission."
+        }
+      ]
+    },
+    {
+      "fqn": "https://arkavo.ai/attr/classification",
+      "namespace": "arkavo.ai",
+      "namespace_fqn": "https://arkavo.ai",
+      "name": "classification",
+      "rule": "hierarchy",
+      "status": "inert",
+      "description": "Data sensitivity hierarchy (index 0 is highest rank); currently ungranted pending hierarchy-aware device rules (#63).",
+      "dynamic": false,
+      "value_prefix": "https://arkavo.ai/attr/classification/value/",
+      "grantor": "none",
+      "freshness": {
+        "route": "none"
+      },
+      "values": [
+        {
+          "value": "restricted",
+          "fqn": "https://arkavo.ai/attr/classification/value/restricted",
+          "status": "inert",
+          "description": "Highest sensitivity rank (index 0)."
+        },
+        {
+          "value": "confidential",
+          "fqn": "https://arkavo.ai/attr/classification/value/confidential",
+          "status": "inert",
+          "description": "Second sensitivity rank (index 1)."
+        },
+        {
+          "value": "internal",
+          "fqn": "https://arkavo.ai/attr/classification/value/internal",
+          "status": "inert",
+          "description": "Third sensitivity rank (index 2)."
+        },
+        {
+          "value": "public",
+          "fqn": "https://arkavo.ai/attr/classification/value/public",
+          "status": "inert",
+          "description": "Lowest sensitivity rank (index 3)."
+        }
+      ],
+      "notes": "HIERARCHY: the PDP ranks by index, LOWEST INDEX IS HIGHEST RANK — never reorder existing values. No source grants these values today because a device narrows a person's grants and never grants (awaits #63)."
+    },
+    {
+      "fqn": "https://arkavo.ai/attr/mesh",
+      "namespace": "arkavo.ai",
+      "namespace_fqn": "https://arkavo.ai",
+      "name": "mesh",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "Agent mesh execution role vocabulary.",
+      "dynamic": false,
+      "value_prefix": "https://arkavo.ai/attr/mesh/value/",
+      "grantor": "composite-ers:tdf",
+      "actions": [
+        "read"
+      ],
+      "freshness": {
+        "route": "token-claim",
+        "source": "identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents",
+        "refresh": "on CWT mint/refresh; agent_status re-checked per fresh decision (allowing answer cached <= 5s; already-sealed arkavo_evidence chains are not re-checked)",
+        "expiry": "CWT lifetime (<= 15m for agents, <= 1h for humans)",
+        "revocation_delay": "<= 5s on fresh decisions when constraints.agent_status is enabled (allowing answer cached min(valid_until - now, 5s); already-sealed arkavo_evidence stands until token exp, <= 15m for agents); CWT lifetime (<= 1h) for human claims"
+      },
+      "values": [
+        {
+          "value": "orchestrator",
+          "fqn": "https://arkavo.ai/attr/mesh/value/orchestrator",
+          "status": "active",
+          "description": "Mesh orchestrator role."
+        },
+        {
+          "value": "worker",
+          "fqn": "https://arkavo.ai/attr/mesh/value/worker",
+          "status": "active",
+          "description": "Mesh worker role."
+        }
+      ]
+    },
+    {
+      "fqn": "https://arkavo.ai/attr/tdf",
+      "namespace": "arkavo.ai",
+      "namespace_fqn": "https://arkavo.ai",
+      "name": "tdf",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "TDF operations a subject may perform (values are attribute values, evaluated under action read).",
+      "dynamic": false,
+      "value_prefix": "https://arkavo.ai/attr/tdf/value/",
+      "grantor": "composite-ers:tdf",
+      "actions": [
+        "read"
+      ],
+      "freshness": {
+        "route": "token-claim",
+        "source": "identity.arkavo.net CWT arkavo_entitlements claim, narrowed by constraints.agent_status for agents",
+        "refresh": "on CWT mint/refresh; agent_status re-checked per fresh decision (allowing answer cached <= 5s; already-sealed arkavo_evidence chains are not re-checked)",
+        "expiry": "CWT lifetime (<= 15m for agents, <= 1h for humans)",
+        "revocation_delay": "<= 5s on fresh decisions when constraints.agent_status is enabled (allowing answer cached min(valid_until - now, 5s); already-sealed arkavo_evidence stands until token exp, <= 15m for agents); CWT lifetime (<= 1h) for human claims"
+      },
+      "values": [
+        {
+          "value": "create",
+          "fqn": "https://arkavo.ai/attr/tdf/value/create",
+          "status": "active",
+          "description": "Subject may create/encrypt TDF artifacts."
+        },
+        {
+          "value": "decrypt",
+          "fqn": "https://arkavo.ai/attr/tdf/value/decrypt",
+          "status": "active",
+          "description": "Subject may decrypt/rewrap TDF artifacts."
+        }
+      ]
+    }
+  ]
+}

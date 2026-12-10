@@ -29,6 +29,7 @@ type Store struct {
 	registeredResources []*policy.RegisteredResource
 	obligations         []*policy.Obligation
 	deviceRules         *chaindevice.Rules
+	register            *Register
 }
 
 // NewStore builds an in-memory store from the supplied schema. Validation is
@@ -67,6 +68,15 @@ func (s *Store) IsEnabled() bool { return s != nil }
 // IsReady is true whenever the store is enabled — data is loaded eagerly at
 // construction so there is no asynchronous warm-up phase.
 func (s *Store) IsReady(_ context.Context) bool { return s.IsEnabled() }
+
+// Register returns a copy of the canonical attribute register built from this
+// policy snapshot, or nil on a nil receiver.
+func (s *Store) Register() *Register {
+	if s == nil {
+		return nil
+	}
+	return s.register.Clone()
+}
 
 // All accessors return freshly-cloned proto objects: callers (notably the v1
 // entitlement and v2 PDP code paths) mutate the returned values to attach
@@ -212,6 +222,7 @@ type builder struct {
 	registered       []*policy.RegisteredResource
 	obligations      []*policy.Obligation
 	deviceRules      *chaindevice.Rules
+	register         *Register
 }
 
 func (b *builder) build() (*Store, error) {
@@ -220,6 +231,11 @@ func (b *builder) build() (*Store, error) {
 	if err := b.buildAttributes(); err != nil {
 		return nil, err
 	}
+	reg, err := BuildRegister(b.schema)
+	if err != nil {
+		return nil, err
+	}
+	b.register = reg
 	if err := b.buildDeviceRules(); err != nil {
 		return nil, err
 	}
@@ -251,6 +267,7 @@ func (b *builder) build() (*Store, error) {
 		registeredResources: b.registered,
 		obligations:         b.obligations,
 		deviceRules:         b.deviceRules,
+		register:            b.register,
 	}, nil
 }
 
