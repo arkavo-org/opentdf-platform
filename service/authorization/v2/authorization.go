@@ -187,7 +187,9 @@ func buildRARHandler(svc *Service, cfg *Config, srp serviceregistry.Registration
 	}
 	ttl, err := time.ParseDuration(cfg.RAR.TokenTTL)
 	if err != nil {
-		srp.Logger.Error("invalid rar.token_ttl, falling back to 1h", slog.String("value", cfg.RAR.TokenTTL), slog.Any("error", err))
+		srp.Logger.Error("invalid rar.token_ttl, falling back to 1h",
+			slog.String("value", cfg.RAR.TokenTTL),
+			slog.Any("error", err))
 		ttl = time.Hour
 	}
 	signer, err := NewEphemeralRARSigner(cfg.RAR.Issuer, ttl)

@@ -61,7 +61,7 @@ const (
 	// JWT-family subject token types.
 	tokenTypeCWT = "urn:ietf:params:oauth:token-type:cwt" //nolint:gosec // RFC 8392 / RFC 8693 token type URN
 
-	rarTokenPath     = "/v2/authorization/token"
+	rarTokenPath     = "/v2/authorization/token" //nolint:gosec // G101: a URL path, not a credential
 	rarJWKSPath      = "/v2/authorization/jwks.json"
 	rarCOSEKeysPath  = "/v2/authorization/cose-keys"
 	contentTypeCWT   = "application/cwt+cbor"
@@ -593,7 +593,7 @@ func (r *RAREndpoint) allObligationValueFQNs(ctx context.Context) ([]string, err
 func clientIDFromToken(verified jwtToken) string {
 	for _, claim := range []string{"client_id", "azp"} {
 		if v, ok := verified.Get(claim); ok {
-			if s, ok := v.(string); ok && s != "" {
+			if s, isString := v.(string); isString && s != "" {
 				return s
 			}
 		}

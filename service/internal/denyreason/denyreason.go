@@ -122,14 +122,17 @@ func axis(v string) string {
 const PropKey = "arkavo_reason_notes"
 
 // Notes are what the entity resolver knows that the grants don't say.
+//
+// Notes are sealed into ERS evidence as JSON. The tags keep the field names
+// that evidence already carries.
 type Notes struct {
 	// Person: a trusted person subject, the only kind given a reason.
-	Person bool
+	Person bool `json:"Person"`
 	// Refused: value FQNs a source was asked about and answered no for
 	// (identity's 404 for a purchase).
-	Refused []string
+	Refused []string `json:"Refused"`
 	// Unanswered: value FQNs a source could not answer for.
-	Unanswered []string
+	Unanswered []string `json:"Unanswered"`
 }
 
 func contains(list []string, v string) bool {

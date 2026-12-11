@@ -111,33 +111,38 @@ func (s *LocalPlatformStepDefinitions) aUser(ctx context.Context, username strin
 	return ctx, nil
 }
 
+// reuseStatelessPlatform readies a @stateless scenario on the platform an
+// earlier scenario started. The platform is already up (shared across
+// @stateless scenarios), but each godog scenario gets its own
+// PlatformScenarioContext with a nil SDK. Re-attach the SDK to the shared
+// endpoint so step definitions (and the Background) keep working.
+func reuseStatelessPlatform(ctx context.Context, scenarioContext *PlatformScenarioContext, options *platformStartOptions) (context.Context, error) {
+	if scenarioContext.SDK == nil {
+		platformSDK, err := otdf.New(
+			scenarioContext.ScenarioOptions.PlatformEndpoint,
+			otdf.WithInsecureSkipVerifyConn(),
+			otdf.WithClientCredentials("opentdf", "secret", nil),
+		)
+		if err != nil {
+			return ctx, err
+		}
+		scenarioContext.SDK = platformSDK
+	}
+	dbName := scenarioContext.ScenarioOptions.DatabaseName
+	if options.provisionDefaultPolicy && !scenarioContext.TestSuiteContext.defaultPolicyDBs[dbName] {
+		if err := provisionDefaultPolicy(ctx, scenarioContext.SDK); err != nil {
+			return ctx, fmt.Errorf("provision default policy: %w", err)
+		}
+		scenarioContext.TestSuiteContext.defaultPolicyDBs[dbName] = true
+	}
+	return ctx, nil
+}
+
 func (s *LocalPlatformStepDefinitions) commonLocalPlatform(ctx context.Context, options *platformStartOptions) (context.Context, error) {
 	scenarioContext := GetPlatformScenarioContext(ctx)
 	logger := scenarioContext.TestSuiteContext.Logger
 	if !scenarioContext.FirstScenario && scenarioContext.Stateless {
-		// Platform is already up (shared across @stateless scenarios), but
-		// each godog scenario gets its own PlatformScenarioContext with a
-		// nil SDK. Re-attach the SDK to the shared endpoint so step
-		// definitions (and the Background) keep working.
-		if scenarioContext.SDK == nil {
-			platformSDK, err := otdf.New(
-				scenarioContext.ScenarioOptions.PlatformEndpoint,
-				otdf.WithInsecureSkipVerifyConn(),
-				otdf.WithClientCredentials("opentdf", "secret", nil),
-			)
-			if err != nil {
-				return ctx, err
-			}
-			scenarioContext.SDK = platformSDK
-		}
-		dbName := scenarioContext.ScenarioOptions.DatabaseName
-		if options.provisionDefaultPolicy && !scenarioContext.TestSuiteContext.defaultPolicyDBs[dbName] {
-			if err := provisionDefaultPolicy(ctx, scenarioContext.SDK); err != nil {
-				return ctx, fmt.Errorf("provision default policy: %w", err)
-			}
-			scenarioContext.TestSuiteContext.defaultPolicyDBs[dbName] = true
-		}
-		return ctx, nil
+		return reuseStatelessPlatform(ctx, scenarioContext, options)
 	}
 	localPlatformGlue, ok := (*scenarioContext.TestSuiteContext.PlatformGlue).(*LocalDevPlatformGlue)
 	if !ok {

@@ -458,7 +458,7 @@ func TestSegmentWriter_EmptySegments(t *testing.T) {
 }
 
 // Helper function to find a file by name in ZIP reader
-func findFileByName(zipReader *zip.Reader, name string) *zip.File { //nolint:unparam // used with constant names in tests
+func findFileByName(zipReader *zip.Reader, name string) *zip.File {
 	for _, file := range zipReader.File {
 		if file.Name == name {
 			return file
