@@ -30,8 +30,9 @@ const roundTripAttr = "https://example.com/attr/A/value/1"
 // dpopAuthInterceptor stands in for the platform's authentication: it takes
 // the DPoP proof's public key, checks the proof is signed by it, and puts it
 // in the context with a bearer for user-1, so Rewrap verifies the signed
-// request token against the caller's DPoP key. The access token and the
-// proof's claims (htm, htu, ath) are not checked here.
+// request token against the caller's DPoP key. Only the proof's signature is
+// checked: not the access token, nor the proof's other headers and claims
+// (typ, alg allowlist, iat, jti, htm, htu, ath).
 func dpopAuthInterceptor(t *testing.T) connect.UnaryInterceptorFunc {
 	t.Helper()
 	bearer := jwt.New()

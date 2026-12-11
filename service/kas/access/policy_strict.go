@@ -11,8 +11,8 @@ import (
 
 // errPolicyJSON refuses a policy that is not strict JSON: the top level is not
 // an object, an object repeats a member name, a member name matches a field of
-// the policy types only ignoring case, or an object has two members that
-// encoding/json would both read into one field. encoding/json keeps the last
+// the policy types ignoring case but is not a name accepted for that field, or
+// an object has two members that encoding/json would both read into one field. encoding/json keeps the last
 // of repeated names and matches names to fields ignoring case, so without this
 // a policy could be read here differently from an exact-match reader.
 var errPolicyJSON = errors.New("policy is not strict JSON")

@@ -42,12 +42,15 @@ func TestDecodePolicy_StrictJSON_Refused(t *testing.T) {
 		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"a","kasUrl":"x","kasURL":"y"}]}}`,
 		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"a","kasURL":"y","kasUrl":"x"}]}}`,
 		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"a","kasURL":"y","kasURL":"x"}]}}`,
+		// Both spellings once unescaped (JSON escape \u0055 is "U").
+		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"a","kasUrl":"x","kas\u0055RL":"y"}]}}`,
 		// JSON escapes for long s (U+017F) and the Kelvin sign (U+212A),
 		// which Go folds with s and k.
 		`{"uuid":` + u + `,"body":{"dataAttribute\u017f":[]}}`,
 		`{"uuid":` + u + `,"body":{"di\u017f\u017fem":[]}}`,
 		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"a","pub\u212Aey":"x"}]}}`,
 		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"a","\u212AasURL":"x"}]}}`,
+		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"a","ka\u017fURL":"x"}]}}`,
 	} {
 		_, err := decodePolicy(b64(bad))
 		require.ErrorIs(t, err, errPolicyJSON, bad)
@@ -66,6 +69,10 @@ func TestDecodePolicy_StrictJSON_Accepted(t *testing.T) {
 		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"https://e.example/attr/a/value/b","displayName":"b","kasUrl":"https://k.example","pubKey":"p","tdf_spec_version":"4.3.0"}],"dissem":["a@e.example"]}}`,
 		// The Go SDK's spelling of the KAS URL field.
 		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"https://e.example/attr/a/value/b","displayName":"","isDefault":false,"pubKey":"","kasURL":"https://k.example"}],"dissem":[]}}`,
+		// One spelling per entry: each entry may use either.
+		`{"uuid":` + u + `,"body":{"dataAttributes":[{"attribute":"a","kasUrl":"x"},{"attribute":"b","kasURL":"y"},{"attribute":"c","kasURL":"z"}]}}`,
+		// Both spellings in an object that is no attribute entry.
+		`{"uuid":` + u + `,"extra":{"kasUrl":"x","kasURL":"y"},"body":{}}`,
 		// Members that are no field: any spelling, at any level.
 		`{"uuid":` + u + `,"arkavo:components":[{"id":"video","ID":"x"}],"body":{"dataAttributes":[],"dissem":[],"extra":{"a":1,"A":2}}}`,
 		// JSON escapes for dotless and dotted i: not in the orbit of "i".
