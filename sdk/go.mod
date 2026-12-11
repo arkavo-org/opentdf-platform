@@ -2,7 +2,7 @@ module github.com/opentdf/platform/sdk
 
 go 1.25.0
 
-toolchain go1.25.14
+toolchain go1.26.12
 
 require (
 	connectrpc.com/connect v1.19.2
