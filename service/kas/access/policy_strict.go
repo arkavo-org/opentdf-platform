@@ -10,19 +10,24 @@ import (
 )
 
 // errPolicyJSON refuses a policy that is not strict JSON: the top level is not
-// an object, an object repeats a member name, or a member name matches a field
-// of the policy types only ignoring case. encoding/json keeps the last of
-// repeated names and matches names to fields ignoring case, so without this a
-// policy could be read here differently from an exact-match reader.
+// an object, an object repeats a member name, a member name matches a field of
+// the policy types only ignoring case, or an object has two members that
+// encoding/json would both read into one field. encoding/json keeps the last
+// of repeated names and matches names to fields ignoring case, so without this
+// a policy could be read here differently from an exact-match reader.
 var errPolicyJSON = errors.New("policy is not strict JSON")
 
-// policyShape is the fields encoding/json decodes at one level of a policy,
-// by JSON name, with the shape of each field's value (nil when the value is
-// not decoded into a struct). For an array field it is the element's shape.
+// policyShape is the member names accepted for the fields encoding/json
+// decodes at one level of a policy, with the shape of each field's value (nil
+// when the value is not decoded into a struct). For an array field it is the
+// element's shape. Names that are equal ignoring case are spellings of one
+// field: an object may use either, but not both.
 type policyShape map[string]policyShape
 
+// attributeShape accepts kasURL beside the Attribute field's own kasUrl: the
+// Go SDK (sdk/manifest.go attributeObject) writes kasURL.
 var attributeShape = policyShape{
-	"attribute": nil, "pubKey": nil, "kasUrl": nil, "tdf_spec_version": nil, "displayName": nil,
+	"attribute": nil, "pubKey": nil, "kasUrl": nil, "kasURL": nil, "tdf_spec_version": nil, "displayName": nil,
 }
 
 var policyTopShape = policyShape{
@@ -32,8 +37,9 @@ var policyTopShape = policyShape{
 
 // checkStrictPolicyJSON walks raw once and refuses it unless the top level is
 // an object, no object at any depth repeats a member name (compared after
-// unescaping), and every member name that encoding/json would match to a field
-// of Policy, PolicyBody or Attribute is spelled exactly as that field's name.
+// unescaping), every member name that encoding/json would match to a field of
+// Policy, PolicyBody or Attribute is spelled exactly as one of the names the
+// shape accepts for that field, and no object uses two spellings of one field.
 func checkStrictPolicyJSON(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -57,6 +63,7 @@ func checkStrictPolicyJSON(raw []byte) error {
 // its '}'.
 func walkObject(dec *json.Decoder, shape policyShape) error {
 	seen := make(map[string]bool)
+	fields := make(map[string]bool) // fields given, by lower-case name
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
@@ -70,9 +77,18 @@ func walkObject(dec *json.Decoder, shape policyShape) error {
 			return fmt.Errorf("%w: repeated member", errPolicyJSON)
 		}
 		seen[name] = true
-		for field := range shape {
-			if name != field && strings.EqualFold(name, field) {
-				return fmt.Errorf("%w: member not spelled as its field", errPolicyJSON)
+		if _, isField := shape[name]; isField {
+			// Shape names are ASCII, so ToLower folds them as EqualFold does.
+			field := strings.ToLower(name)
+			if fields[field] {
+				return fmt.Errorf("%w: field given twice", errPolicyJSON)
+			}
+			fields[field] = true
+		} else {
+			for field := range shape {
+				if strings.EqualFold(name, field) {
+					return fmt.Errorf("%w: member not spelled as its field", errPolicyJSON)
+				}
 			}
 		}
 		if err := walkValue(dec, shape[name]); err != nil {
