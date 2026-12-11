@@ -1,6 +1,7 @@
 package denyreason
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,4 +64,17 @@ func TestNotes_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, n, FromProps([]*structpb.Struct{st}))
 	assert.Equal(t, Notes{}, FromProps(nil))
+}
+
+// Notes are sealed into ERS evidence as JSON, so their member names are wire
+// format: evidence sealed before the tags were added must still open.
+func TestNotesJSONNames(t *testing.T) {
+	n := Notes{Person: true, Refused: []string{purchase}, Unanswered: []string{creator}}
+	got, err := json.Marshal(n)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"Person":true,"Refused":["`+purchase+`"],"Unanswered":["`+creator+`"]}`, string(got))
+
+	var back Notes
+	require.NoError(t, json.Unmarshal(got, &back))
+	assert.Equal(t, n, back)
 }
