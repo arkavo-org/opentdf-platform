@@ -55,11 +55,18 @@ func newAuditBufferLogger() (*logger.Logger, *bytes.Buffer) {
 // RSA key, so a test can tell a released key from a refused one.
 func releasingProvider(t *testing.T) (*Provider, *countingKeyManager, *bytes.Buffer) {
 	t.Helper()
+	return releasingProviderWithKey(t, rsaPrivate, rsaPublic)
+}
+
+// releasingProviderWithKey is releasingProvider serving the given RSA-2048
+// key pair (PEM).
+func releasingProviderWithKey(t *testing.T, privatePEM, publicPEM string) (*Provider, *countingKeyManager, *bytes.Buffer) {
+	t.Helper()
 	dir := t.TempDir()
 	private := filepath.Join(dir, "kas-private.pem")
 	public := filepath.Join(dir, "kas-public.pem")
-	require.NoError(t, os.WriteFile(private, []byte(rsaPrivate), 0o600))
-	require.NoError(t, os.WriteFile(public, []byte(rsaPublic), 0o600))
+	require.NoError(t, os.WriteFile(private, []byte(privatePEM), 0o600))
+	require.NoError(t, os.WriteFile(public, []byte(publicPEM), 0o600))
 	sc, err := security.NewStandardCrypto(security.StandardConfig{Keys: []security.KeyPairInfo{
 		{Algorithm: security.AlgorithmRSA2048, KID: kasTestKID, Private: private, Certificate: public},
 	}})

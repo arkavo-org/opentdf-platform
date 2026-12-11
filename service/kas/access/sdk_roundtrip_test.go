@@ -3,6 +3,10 @@ package access
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +20,7 @@ import (
 	"github.com/opentdf/platform/service/logger/audit"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
 	"golang.org/x/oauth2"
 )
 
@@ -26,6 +31,24 @@ import (
 // cannot.
 
 const roundTripAttr = "https://example.com/attr/A/value/1"
+
+// roundTripProvider is takedownKAS serving an RSA-2048 key generated for the
+// test, not the package's fixture key. It returns the public key (PEM) the
+// SDK wraps to.
+func roundTripProvider(t *testing.T) (*Provider, string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	public, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	privatePEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public})
+
+	p, _, _ := releasingProviderWithKey(t, string(privatePEM), string(publicPEM))
+	p.SDK = &otdf.SDK{AuthorizationV2: &permittingAuthz{}}
+	p.Tracer = noop.NewTracerProvider().Tracer("")
+	return p, string(publicPEM)
+}
 
 // dpopAuthInterceptor stands in for the platform's authentication: it takes
 // the DPoP proof's public key, checks the proof is signed by it, and puts it
@@ -80,14 +103,14 @@ func roundTripKAS(t *testing.T, p *Provider) (*otdf.SDK, string) {
 	return client, srv.URL
 }
 
-// encryptTo writes plaintext as a TDF to the KAS at kasURL, with one data
-// attribute.
-func encryptTo(t *testing.T, client *otdf.SDK, kasURL string, plaintext []byte) []byte {
+// encryptTo writes plaintext as a TDF to the KAS at kasURL, whose public key
+// is kasPublic, with one data attribute.
+func encryptTo(t *testing.T, client *otdf.SDK, kasURL, kasPublic string, plaintext []byte) []byte {
 	t.Helper()
 	var tdf bytes.Buffer
 	_, err := client.CreateTDF(&tdf, bytes.NewReader(plaintext),
 		otdf.WithAutoconfigure(false),
-		otdf.WithKasInformation(otdf.KASInfo{URL: kasURL, PublicKey: rsaPublic, KID: kasTestKID, Algorithm: "rsa:2048"}),
+		otdf.WithKasInformation(otdf.KASInfo{URL: kasURL, PublicKey: kasPublic, KID: kasTestKID, Algorithm: "rsa:2048"}),
 		otdf.WithDataAttributes(roundTripAttr),
 	)
 	require.NoError(t, err)
@@ -109,11 +132,11 @@ func decrypt(t *testing.T, client *otdf.SDK, kasURL string, tdf []byte) ([]byte,
 }
 
 func TestSDKRoundTrip_DataAttributePolicy(t *testing.T) {
-	p := takedownKAS(t)
+	p, kasPublic := roundTripProvider(t)
 	client, kasURL := roundTripKAS(t, p)
 	plaintext := []byte("sdk to kas and back")
 
-	tdf := encryptTo(t, client, kasURL, plaintext)
+	tdf := encryptTo(t, client, kasURL, kasPublic, plaintext)
 	got, err := decrypt(t, client, kasURL, tdf)
 	require.NoError(t, err)
 	require.Equal(t, plaintext, got)
@@ -129,9 +152,9 @@ func TestSDKRoundTrip_DataAttributePolicy(t *testing.T) {
 // its uuid taken down and refuses the key as content removed (not as a policy
 // it cannot read).
 func TestSDKRoundTrip_TakenDownPolicyRefused(t *testing.T) {
-	p := takedownKAS(t)
+	p, kasPublic := roundTripProvider(t)
 	client, kasURL := roundTripKAS(t, p)
-	tdf := encryptTo(t, client, kasURL, []byte("taken down"))
+	tdf := encryptTo(t, client, kasURL, kasPublic, []byte("taken down"))
 
 	r, err := client.LoadTDF(bytes.NewReader(tdf), otdf.WithKasAllowlist([]string{kasURL}))
 	require.NoError(t, err)
