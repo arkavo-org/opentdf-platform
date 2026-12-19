@@ -764,7 +764,7 @@ Complete configs: [`examples/config/opentdf-patreon-prod.yaml`](../examples/conf
 **Catalog publishing.** The catalog node asks the platform whether a creator may `publish` a catalog under its envelope's one attribute (opentdf-platform#78). Two grants make the existing catalogs publishable:
 
 - **Own `creator` value:** an `own-account` source owning `https://arkavo.net/attr/creator` grants a person `creator/value/<arkavo_account_id>` (a canonical UUID, lowercased) with its configured actions, `read` and `publish`; `publish` only for a subject that also holds `https://patreon.arkavo.com/attr/arkavo-creator/value/publish`, so a viewer holds no publishing grant and `publishing_status` is never asked about one. It replaces the `token-claims` source that granted the same value read-only from `arkavo_entitlements`. Its rules are those of the `purchase` source: exactly one definition (never `purchase`), only `read`/`publish`, persons only, no options.
-- **Campaign value:** with `publish_own_campaign: true` on the `patreon-token` source, a campaign's creator also gets `publish` on `campaign/value/<id>`, when `arkavo_patreon` says `role: creator` with that `campaign_id` **and** the value is in `arkavo_entitlements`. The role alone never grants. Like the own-value sources, it also needs `https://patreon.arkavo.com/attr/arkavo-creator/value/publish` (the paid creator entitlement): without it the campaign stays read-only, since owning a campaign is not paying Arkavo. The source's `actions` must include `publish`; its tier and member grants stay `read`.
+- **Campaign value:** with `publish_own_campaign: true` on the `patreon-token` (or `patreon-identity`) source, a campaign's creator also gets `publish` on `campaign/value/<id>`, when `arkavo_patreon` says `role: creator` with that `campaign_id` **and** the value is in `arkavo_entitlements`. The role alone never grants. Like the own-value sources, it also needs `https://patreon.arkavo.com/attr/arkavo-creator/value/publish` (the paid creator entitlement): without it the campaign stays read-only, since owning a campaign is not paying Arkavo. The source's `actions` must include `publish`; its tier and member grants stay `read`.
 
 While `constraints.publishing_status` withholds a creator, every grant carrying `publish` loses it and keeps its other actions; `arkavo-creator` values are dropped as before. arks is asked only when the decision's action is `publish`, or unknown (`GetEntitlements`, which names none): the PDP passes the action to the ERS (`action`, an Arkavo fork field on both ERS requests), and for any other action the publishing grants are removed without asking, so a creator's reads make no call and their sealed evidence carries no `publish` arks never cleared.
 
@@ -921,12 +921,14 @@ The device-class source also granted `https://arkavo.ai/attr/classification` by 
 
 #### Composite resolver: Patreon from identity
 
-A `patreon-identity` source grants what a `patreon-token` source grants (the `campaign` and `campaign-tier` values and the `.patreon` properties), but it can read them from identity instead of from the token: `GET /entities/arkavo:<arkavo_account_id>` on identity returns exactly the claims a token freshly minted for that account would carry (authnz-rs 0.26.0). That lets tokens later drop the Patreon data. It replaces the `patreon-token` source, since one source owns a definition.
+A `patreon-identity` source grants what a `patreon-token` source grants (the `campaign` and `campaign-tier` values and the `.patreon` properties), but it can read them from identity instead of from the token: `GET /entities/arkavo:<arkavo_account_id>` on identity returns exactly the claims a token freshly minted for that account would carry (authnz-rs 0.26.0 or later). That lets tokens later drop the Patreon data. It replaces the `patreon-token` source, since one source owns a definition, and takes the same options, `publish_own_campaign` included: a creator's own campaign still needs the paid creator entitlement to publish.
+
+It covers only the two Patreon definitions. A `token-claims` source still reads its claim from the token, so the creator publish entitlement (`arkavo-creator/value/publish`) and every other `arkavo_entitlements` value must stay in tokens: with `serve: identity` and a token that carries none, a patron reads and a creator cannot publish.
 
 - `serve: token` (the default) grants from the token, exactly as `patreon-token` does. For each person, at most once a minute, it also asks identity in the background and logs at INFO when the two would grant differently (`patreon-identity: identity and the token grant differently`, with `only_token` and `only_identity`). It never waits for identity and never changes a decision. Run this first and read the log.
 - `serve: identity` grants from identity. While identity is unavailable, the last answer for the account is served, up to `stale_max_age`. With no answer that young, the person gets nothing from this source until identity answers. Give the source its own `deadline` covering `identity_entities.timeout`: on a cold Patreon snapshot identity waits up to 3 s.
 
-Only persons with an `arkavo_account_id` are looked up. On the chain route that is the account the PEP vouches for. Agents and devices get nothing from it when serving identity.
+Only persons whose `arkavo_account_id` is an account UUID are looked up. On the chain route that is the account the PEP vouches for. Serving identity, every other subject (an agent, a device, a service client, whose account ID is `client:<id>`) is resolved as one with no Patreon data: nothing in its token grants, and it gets the free `.patreon` view when `infer_unknown_as_free` is set.
 
 | Field | Description | Default |
 | --- | --- | --- |
@@ -938,7 +940,7 @@ Only persons with an `arkavo_account_id` are looked up. On the chain route that 
 | `identity_entities.stale_max_age` | How old an answer may be and still be served while identity is unavailable. At most `1h`, the longest a person token lives, so it is never staler than token claims are today. | `1h` |
 | `identity_entities.failure_backoff` | How long a failed lookup is remembered. Meanwhile the account is served stale or, with nothing to serve, gets nothing at once instead of waiting out another timeout. At most `5m`. | `30s` |
 
-One lookup per account is in flight at a time. A 404 with identity's body `Entity not found` (an account identity does not know) and a 200 without `arkavo_patreon` (no Patreon link) are answers, not failures. A 503 `patreon_unavailable`, any other 5xx, a timeout, an answer naming another account, and any other 404 (a wrong `url`, a proxy) are failures. A 401 after one fresh mint and a 403 are logged at WARN as misconfiguration.
+One lookup per account is in flight at a time. A 404 with identity's body `Entity not found` (an account identity does not know) and a 200 without `arkavo_patreon` (no Patreon link) are answers, not failures. A 503 `patreon_unavailable` or `market_unavailable`, any other 5xx, a timeout, an answer naming another account, and any other 404 (a wrong `url`, a proxy) are failures. A 401 after one fresh mint and a 403 are logged at WARN as misconfiguration.
 
 ```yaml
 services:
@@ -959,11 +961,14 @@ services:
         properties_key: patreon
         pep_assertable: true
         infer_unknown_as_free: true
+        # Keep whatever the patreon-token source it replaces has.
+        publish_own_campaign: true
+        actions: [read, publish]
 ```
 
 Rollout:
-1. Deploy identity 0.26.0 and add the client to `ENTITY_CLIENT_IDS`.
-2. Replace the `patreon-token` source with the block above, set to `serve: token`.
+1. Identity must be 0.26.0 or later, with the client on `ENTITY_CLIENT_IDS` (the `purchase_lookup` client already is).
+2. Replace the `patreon-token` source with the block above, set to `serve: token`. Keep its other options as they are; dropping `publish_own_campaign` or `publish` from `actions` stops creators publishing under their campaign.
 3. Once the comparison log shows no differences, switch to `serve: identity`.
 4. Only then may tokens drop `arkavo_patreon` and the Patreon values. That also waits on the apps, which read both.
 

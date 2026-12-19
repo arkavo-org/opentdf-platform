@@ -94,6 +94,12 @@ services:
         # it. Tiers and members stay read-only.
         publish_own_campaign: true
         actions: [read, publish]
+        # To read these grants from identity instead of from the token, make
+        # this source `type: patreon-identity` (every option above stays),
+        # add `serve: token` and `deadline: 4s`, and set identity_entities
+        # below. serve: token changes no decision: it compares with identity
+        # in the background and logs any difference. docs/Configuring.md,
+        # "Patreon from identity", has the rollout.
 
       - id: identity-core
         type: token-claims
@@ -139,6 +145,15 @@ services:
     #   url: https://identity.arkavo.net
     #   client_id: opentdf-platform
     #   client_secret: <from the environment>
+
+    # How a patreon-identity source reaches identity's GET /entities. The
+    # client must be on identity's ENTITY_CLIENT_IDS. Supply the secret with
+    # OPENTDF_SERVICES_ENTITYRESOLUTION_IDENTITY_ENTITIES_CLIENT_SECRET,
+    # keeping `client_secret: ""` here.
+    # identity_entities:
+    #   url: https://identity.arkavo.net
+    #   client_id: opentdf-platform
+    #   client_secret: ""
 
     # constraints: agent_status is unset, so every agent subject is withheld.
     # Device rules (what a device may do for a person) are not set here: they
