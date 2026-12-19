@@ -41,6 +41,7 @@ const (
 	typePatreonToken    = "patreon-token"
 	typeTokenClaims     = "token-claims"
 	typePatreonIdentity = "patreon-identity"
+	typeIdentityClaims  = "identity-claims"
 	typePurchase        = "purchase"
 	typeOwnAccount      = "own-account"
 	// removedTypeDeviceClass was a source granting by device class. Devices
@@ -48,7 +49,7 @@ const (
 	removedTypeDeviceClass = "device-class"
 
 	// optionClaim is the key in SourceConfig.Options naming the claim a
-	// token-claims source reads.
+	// token-claims or identity-claims source reads.
 	optionClaim = "claim"
 	// movedToDeviceRules is where device rules went, for the refusals of
 	// what they replaced.
@@ -66,7 +67,7 @@ type Config struct {
 	// PurchaseLookup unset leaves buyers ungranted: the purchase source grants
 	// only a creator's own value. A partial block is a startup error.
 	PurchaseLookup purchasestatus.Config `mapstructure:"purchase_lookup"`
-	// IdentityEntities is how a patreon-identity source reaches identity's
+	// IdentityEntities is how the sources that read identity reach identity's
 	// GET /entities. It sits here rather than in the source so its client
 	// secret can come from the environment, which cannot reach a list item.
 	IdentityEntities identityentities.Config `mapstructure:"identity_entities"`
@@ -216,10 +217,8 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
-	for _, sc := range c.Sources {
-		if sc.Type == typePatreonIdentity && !c.IdentityEntities.Enabled() {
-			return fmt.Errorf("source %q: a patreon-identity source needs identity_entities", sc.ID)
-		}
+	if err := c.validateIdentitySources(); err != nil {
+		return err
 	}
 	// An empty map is let through: the config loader drops it, so it cannot
 	// be told from an absent key, and it caps nothing.
@@ -345,7 +344,7 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 
 func (sc SourceConfig) validate(issuers map[string]bool) error {
 	switch sc.Type {
-	case typePatreonToken, typeTokenClaims, typePatreonIdentity, typePurchase, typeOwnAccount, typeFixed:
+	case typePatreonToken, typeTokenClaims, typePatreonIdentity, typeIdentityClaims, typePurchase, typeOwnAccount, typeFixed:
 	case removedTypeDeviceClass:
 		return fmt.Errorf("type %q was removed: devices never grant; %s", sc.Type, movedToDeviceRules)
 	default:
@@ -387,12 +386,12 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 		if opts.PublishOwnCampaign && !slices.Contains(sc.Actions, actionPublish) {
 			return errors.New("publish_own_campaign needs publish in the source's actions")
 		}
-	case typeTokenClaims:
+	case typeTokenClaims, typeIdentityClaims:
 		if err := rejectUnknownOptions(sc.Options, optionClaim); err != nil {
 			return err
 		}
 		if claim, _ := sc.Options[optionClaim].(string); claim == "" {
-			return errors.New("a token-claims source needs a non-empty string claim")
+			return fmt.Errorf("a %s source needs a non-empty string claim", sc.Type)
 		}
 	case typePurchase:
 		if !ownsExactly(owned, []string{purchaseDefinition}) {
@@ -469,6 +468,46 @@ func patreonOptions(opts map[string]any) (patreon.SourceConfig, error) {
 		return cfg, fmt.Errorf("patreon options: %w", err)
 	}
 	return cfg, nil
+}
+
+// readsIdentity reports whether sc is a source that reads identity's
+// GET /entities and not the token.
+func (sc SourceConfig) readsIdentity() bool {
+	return sc.Type == typePatreonIdentity || sc.Type == typeIdentityClaims
+}
+
+// validateIdentitySources checks the sources that read identity. Each needs
+// identity_entities. They share one lookup per account, so they must wait
+// for it equally long: with different deadlines a person whose lookup is
+// slow would get one source's grants without the other's (the Patreon
+// campaign to read, say, without the entitlement to publish).
+func (c Config) validateIdentitySources() error {
+	var first *SourceConfig
+	for i := range c.Sources {
+		sc := &c.Sources[i]
+		if !sc.readsIdentity() {
+			continue
+		}
+		if !c.IdentityEntities.Enabled() {
+			return fmt.Errorf("source %q: a %s source needs identity_entities", sc.ID, sc.Type)
+		}
+		if first == nil {
+			first = sc
+			continue
+		}
+		if c.deadlineFor(*sc) != c.deadlineFor(*first) {
+			return fmt.Errorf("sources %q and %q both read identity and must have the same deadline, got %s and %s", first.ID, sc.ID, c.deadlineFor(*first), c.deadlineFor(*sc))
+		}
+	}
+	return nil
+}
+
+// deadlineFor is sc's own deadline, or the global one.
+func (c Config) deadlineFor(sc SourceConfig) time.Duration {
+	if sc.Deadline > 0 {
+		return sc.Deadline
+	}
+	return c.Deadline
 }
 
 // rejectUnknownOptions refuses every option key outside allowed.

@@ -26,8 +26,12 @@ const (
 	// entityNotFound is identity's whole body for an unknown account.
 	entityNotFound = "Entity not found"
 	// maxBodyBytes bounds an answer: a creator with many tiers is a few KiB.
-	maxBodyBytes   = 256 << 10
+	maxBodyBytes = 256 << 10
+	// Past sweepThreshold accounts, entries too old to serve are dropped,
+	// at most once every sweepEvery: a sweep reads the whole cache under
+	// the lock, so it must not run on every answer.
 	sweepThreshold = 4096
+	sweepEvery     = time.Minute
 	// lookupCalls is how many calls one lookup may make: a token mint and
 	// the read.
 	lookupCalls = 2
@@ -98,8 +102,9 @@ type Client struct {
 	now    func() time.Time
 	group  singleflight.Group
 
-	mu    sync.Mutex
-	cache map[string]*entry
+	mu        sync.Mutex
+	cache     map[string]*entry
+	nextSweep time.Time
 }
 
 // New validates cfg; an empty Config fails validation too, so callers check
@@ -218,8 +223,10 @@ func (c *Client) remember(accountID string, a *Answer) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if len(c.cache) >= sweepThreshold {
-		// Memory stays bounded by the accounts seen within stale_max_age.
+	if len(c.cache) >= sweepThreshold && !now.Before(c.nextSweep) {
+		// Memory stays bounded by the accounts seen within stale_max_age,
+		// and by those that arrive between two sweeps.
+		c.nextSweep = now.Add(sweepEvery)
 		for k, e := range c.cache {
 			if !now.Before(e.answer.FetchedAt.Add(c.cfg.StaleMaxAge)) && !now.Before(e.failedUntil) {
 				delete(c.cache, k)

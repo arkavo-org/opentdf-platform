@@ -395,6 +395,40 @@ func TestLookup_RefusesANonCanonicalAccountID(t *testing.T) {
 	assert.Zero(t, f.count())
 }
 
+// Past sweepThreshold accounts, answers too old to serve are dropped, but
+// the whole cache is read at most once every sweepEvery.
+func TestRemember_SweepsExpiredAtMostOncePerSweepEvery(t *testing.T) {
+	c, _, clk := newClient(t, func(cfg *Config) { cfg.CacheTTL = time.Second })
+	fill := func(prefix string) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for i := range sweepThreshold {
+			c.cache[fmt.Sprintf("%s-%d", prefix, i)] = &entry{good: true, answer: Answer{FetchedAt: clk.now().Add(-2 * time.Hour)}}
+		}
+	}
+	size := func() int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.cache)
+	}
+
+	fill("a")
+	_, err := c.Lookup(t.Context(), testAccount)
+	require.NoError(t, err)
+	assert.Equal(t, 1, size(), "every expired answer is swept")
+
+	fill("b")
+	clk.advance(2 * time.Second) // past cache_ttl, so the answer is stored again
+	_, err = c.Lookup(t.Context(), testAccount)
+	require.NoError(t, err)
+	assert.Equal(t, sweepThreshold+1, size(), "not swept again so soon")
+
+	clk.advance(sweepEvery)
+	_, err = c.Lookup(t.Context(), testAccount)
+	require.NoError(t, err)
+	assert.Equal(t, 1, size())
+}
+
 func TestValidAccountID(t *testing.T) {
 	assert.True(t, ValidAccountID(testAccount))
 	for _, id := range []string{"", "client:catalog-node", "arkavo:" + testAccount, strings.ToUpper(testAccount)} {

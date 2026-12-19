@@ -77,15 +77,52 @@ func TestRegister_PatreonIdentity(t *testing.T) {
 `
 	svc, err := Register(loadServiceConfig(t, withClient), testLogger(t))
 	require.NoError(t, err)
-	src, ok := svc.sources[0].src.(*patreonIdentitySource)
+	src, ok := svc.sources[0].src.(*identitySource)
 	require.True(t, ok, "the patreon source is a patreon-identity source")
 	assert.Equal(t, svc.sources[0].id, src.id)
+	assert.Equal(t, typePatreonIdentity, src.typ)
+	assert.False(t, src.unaskedFromToken, "nothing in an agent's token grants Patreon values")
+	_, plain := svc.sources[1].src.(*tokenClaimsSource)
+	assert.True(t, plain, "a token-claims source still reads the token and asks nobody")
 	_, ok = src.looker.(*identityentities.Client)
 	assert.True(t, ok, "it looks up through the identity_entities client")
 	assert.Equal(t, 3500*time.Millisecond, svc.sources[0].deadline, "its own deadline")
 	assert.Zero(t, svc.sources[1].deadline, "the other source keeps the global one")
 
 	_, err = Register(loadServiceConfig(t, identityBody), testLogger(t))
+	require.ErrorContains(t, err, "identity_entities")
+}
+
+func TestRegister_IdentityClaims(t *testing.T) {
+	body := strings.Replace(registerBody, `        type: patreon-token
+`, `        type: patreon-identity
+        deadline: 3500ms
+`, 1)
+	body = strings.Replace(body, `        type: token-claims
+`, `        type: identity-claims
+        deadline: 3500ms
+`, 1)
+	require.Contains(t, body, "type: identity-claims")
+	withClient := body + `    identity_entities:
+      url: https://identity.example.com
+      client_id: opentdf-platform
+      client_secret: s
+`
+	svc, err := Register(loadServiceConfig(t, withClient), testLogger(t))
+	require.NoError(t, err)
+	patreonSrc, ok := svc.sources[0].src.(*identitySource)
+	require.True(t, ok)
+	core, ok := svc.sources[1].src.(*identitySource)
+	require.True(t, ok, "identity-core reads identity")
+	assert.True(t, core.unaskedFromToken, "an agent keeps its own token's entitlements")
+	assert.Equal(t, "identity-core", core.id)
+	assert.Equal(t, typeIdentityClaims, core.typ)
+	assert.Same(t, patreonSrc.looker, core.looker, "one client, so one cache and one lookup per account")
+	_, ok = core.inner.(*tokenClaimsSource)
+	assert.True(t, ok, "the claim is read the way token-claims reads it")
+	assert.Equal(t, 3500*time.Millisecond, svc.sources[1].deadline)
+
+	_, err = Register(loadServiceConfig(t, body), testLogger(t))
 	require.ErrorContains(t, err, "identity_entities")
 }
 

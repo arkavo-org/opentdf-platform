@@ -73,14 +73,14 @@ func resolvedFQNs(t *testing.T, res source.Resolution) []string {
 	return out
 }
 
-func newIdentitySource(looker identityentities.Looker) (*patreonIdentitySource, *bytes.Buffer) {
+func patreonIdentity(looker identityentities.Looker) (*identitySource, *bytes.Buffer) {
 	log, buf := debugLogger()
-	return newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{}), looker, "patreon", log), buf
+	return newIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{}), looker, "patreon", typePatreonIdentity, false, log), buf
 }
 
 func TestPatreonIdentity_GrantsFromIdentity(t *testing.T) {
 	looker := &fakeLooker{answer: identityentities.Answer{Claims: patronOf(identityAccount, "13167240", "supporter"), FetchedAt: time.Now()}}
-	src, _ := newIdentitySource(looker)
+	src, _ := patreonIdentity(looker)
 
 	// The token says the person backs another campaign; identity wins.
 	res, err := src.Resolve(t.Context(), personSubject(patronOf(identityAccount, "7237273", "vip")), source.Query{})
@@ -100,7 +100,7 @@ func TestPatreonIdentity_FailureGrantsNothing(t *testing.T) {
 		"misconfiguration": &identityentities.Error{Reason: identityentities.ReasonForbidden},
 	} {
 		t.Run(name, func(t *testing.T) {
-			src, buf := newIdentitySource(&fakeLooker{err: err})
+			src, buf := patreonIdentity(&fakeLooker{err: err})
 			res, rErr := src.Resolve(t.Context(), personSubject(patronOf(identityAccount, "13167240", "supporter")), source.Query{})
 			require.NoError(t, rErr)
 			assert.Equal(t, source.OutcomeUnavailable, res.Outcome)
@@ -115,7 +115,7 @@ func TestPatreonIdentity_FailureGrantsNothing(t *testing.T) {
 }
 
 func TestPatreonIdentity_UnknownAccount(t *testing.T) {
-	src, _ := newIdentitySource(&fakeLooker{answer: identityentities.Answer{FetchedAt: time.Now()}})
+	src, _ := patreonIdentity(&fakeLooker{answer: identityentities.Answer{FetchedAt: time.Now()}})
 	res, err := src.Resolve(t.Context(), personSubject(patronOf(identityAccount, "13167240", "supporter")), source.Query{})
 	require.NoError(t, err)
 	assert.Empty(t, res.Grants)
@@ -123,7 +123,7 @@ func TestPatreonIdentity_UnknownAccount(t *testing.T) {
 
 func TestPatreonIdentity_OnlyLooksUpPersons(t *testing.T) {
 	looker := &fakeLooker{answer: identityentities.Answer{Claims: patronOf(identityAccount, "13167240", "supporter")}}
-	src, _ := newIdentitySource(looker)
+	src, _ := patreonIdentity(looker)
 	for name, subj := range map[string]source.Subject{
 		"agent":         {Kind: source.KindAgent, AccountID: identityAccount, Claims: map[string]any{}},
 		"device":        {Kind: source.KindDevice, AccountID: identityAccount, Claims: map[string]any{}},
@@ -145,7 +145,7 @@ func TestPatreonIdentity_OnlyLooksUpPersons(t *testing.T) {
 func TestPatreonIdentity_UnaskedSubjectIsUnknown(t *testing.T) {
 	looker := &fakeLooker{}
 	log, _ := debugLogger()
-	src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{InferUnknownAsFree: true}), looker, "patreon", log)
+	src := newIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{InferUnknownAsFree: true}), looker, "patreon", typePatreonIdentity, false, log)
 	claims := patronOf(identityAccount, "13167240", "supporter")
 	for name, subj := range map[string]source.Subject{
 		"agent":          {Kind: source.KindAgent, AccountID: identityAccount, Claims: claims},
@@ -183,7 +183,7 @@ func TestPatreonIdentity_OwnCampaignPublishNeedsPaidEntitlement(t *testing.T) {
 			Grants: []string{campaignDef, tierDef}, Actions: []string{"read", "publish"},
 			PropertiesKey: "patreon",
 		}
-		src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{PublishOwnCampaign: true}), looker, sc.ID, log)
+		src := newIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{PublishOwnCampaign: true}), looker, sc.ID, sc.Type, false, log)
 		svc := newTestService(t, testConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{identityCoreSource(), sourceOf(sc, src)}, nil)
 		ev := tokenEvidence(t, svc, signCWT(t, claims))
 		assert.ElementsMatch(t, want, actionsFor(ev, creatorCampaign), name)

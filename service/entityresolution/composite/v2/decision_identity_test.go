@@ -65,7 +65,7 @@ func TestPatreonIdentity_ThroughTheV2PDP(t *testing.T) {
 		Grants: []string{campaignDef, tierDef}, PEPAssertable: true, PropertiesKey: "patreon",
 		Deadline: 2 * time.Second,
 	}
-	src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{InferUnknownAsFree: true}), client, sc.ID, testLogger(t))
+	src := newIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{InferUnknownAsFree: true}), client, sc.ID, sc.Type, false, testLogger(t))
 	cs := sourceOf(sc, src)
 	cs.deadline = sc.Deadline
 	svc := newTestService(t, pepConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{cs}, nil)
@@ -162,7 +162,7 @@ func TestPatreonIdentity_ReadsIdentitysOwnAnswer(t *testing.T) {
 	t.Cleanup(srv.Close)
 	client, err := identityentities.New(identityentities.Config{URL: srv.URL, ClientID: "opentdf-platform", ClientSecret: "s3cret"})
 	require.NoError(t, err)
-	src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{PublishOwnCampaign: true}), client, "patreon", testLogger(t))
+	src := newIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{PublishOwnCampaign: true}), client, "patreon", typePatreonIdentity, false, testLogger(t))
 
 	res, err := src.Resolve(t.Context(), personSubject(map[string]any{}), source.Query{})
 	require.NoError(t, err)
