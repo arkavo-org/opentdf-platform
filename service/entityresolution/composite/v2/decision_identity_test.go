@@ -116,6 +116,7 @@ func TestPatreonIdentity_ThroughTheV2PDP(t *testing.T) {
 const identityCreatorAnswer = `{
   "id": "arkavo:0715eaff-3d61-49e0-b553-c0cda78410b0",
   "category": "subject",
+  "npe_type": null,
   "claims": {
     "sub": "arkavo:0715eaff-3d61-49e0-b553-c0cda78410b0",
     "arkavo_account_id": "0715eaff-3d61-49e0-b553-c0cda78410b0",

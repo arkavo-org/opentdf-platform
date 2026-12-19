@@ -966,7 +966,7 @@ services:
 Cutover. It is one config change and a restart; the two source types never run side by side for a definition.
 1. Before it: identity must be 0.26.0 or later, with the client on `ENTITY_CLIENT_IDS` (the `purchase_lookup` client already is). Ask identity for a known patron and a known creator with that client, and check that each answer's `arkavo_entitlements` and `arkavo_patreon` are what their tokens carry.
 2. Replace the `patreon-token` source with the block above. Keep its other options as they are; dropping `publish_own_campaign` or `publish` from `actions` stops creators publishing under their campaign.
-3. After the restart, `composite: identity lookup failed` at WARN means the client is refused or the URL is wrong, and every person is getting nothing from the source. To go back, restore the `patreon-token` source.
+3. After the restart, read as a known patron. `composite: identity lookup failed` at WARN means identity refuses the client: it is not on `ENTITY_CLIENT_IDS`, or its id or secret is wrong. A wrong `url` or an unreachable identity logs the same message at DEBUG only. In each case every person is getting nothing from the source. To go back, restore the `patreon-token` source.
 4. Tokens may then drop `arkavo_patreon` and the Patreon values of `arkavo_entitlements`. That also waits on every other reader of them, the apps included.
 
 #### Composite resolver: agent status
