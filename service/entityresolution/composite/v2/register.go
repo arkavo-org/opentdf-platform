@@ -55,11 +55,11 @@ func buildPatreonIdentity(sc SourceConfig, identity *identityentities.Client, lo
 	if identity == nil {
 		return nil, errors.New("a patreon-identity source needs identity_entities")
 	}
-	cfg, serve, err := patreonSourceOptions(sc.Type, sc.Options)
+	cfg, err := patreonOptions(sc.Options)
 	if err != nil {
 		return nil, err
 	}
-	return newPatreonIdentitySource(patreon.NewTokenSource(cfg), identity, serve, log), nil
+	return newPatreonIdentitySource(patreon.NewTokenSource(cfg), identity, sc.ID, log), nil
 }
 
 // Register builds the composite resolver from the service config: it decodes

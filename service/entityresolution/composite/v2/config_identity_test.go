@@ -22,11 +22,6 @@ func identityConfig() Config {
 
 func TestValidate_PatreonIdentity(t *testing.T) {
 	require.NoError(t, identityConfig().Validate())
-	for _, serve := range []string{serveToken, serveIdentity} {
-		cfg := identityConfig()
-		cfg.Sources[0].Options["serve"] = serve
-		require.NoError(t, cfg.Validate(), serve)
-	}
 	// It takes patreon-token's options, publish_own_campaign included.
 	own := identityConfig()
 	own.Sources[0].Options["publish_own_campaign"] = true
@@ -40,8 +35,9 @@ func TestValidate_PatreonIdentity(t *testing.T) {
 	}{
 		{"no identity_entities", func(c *Config) { c.IdentityEntities = identityentities.Config{} }, []string{"patreon", "identity_entities"}},
 		{"identity_entities half filled", func(c *Config) { c.IdentityEntities.ClientSecret = "" }, []string{"identity_entities.client_secret"}},
-		{"unknown serve", func(c *Config) { c.Sources[0].Options["serve"] = "both" }, []string{"serve"}},
-		{"unknown option", func(c *Config) { c.Sources[0].Options["srve"] = "identity" }, []string{"srve"}},
+		// There is no mode to choose: the source reads identity and nothing else.
+		{"serve is not an option", func(c *Config) { c.Sources[0].Options["serve"] = "identity" }, []string{"serve"}},
+		{"unknown option", func(c *Config) { c.Sources[0].Options["infer_unknown"] = true }, []string{"infer_unknown"}},
 		{"missing campaign-tier", func(c *Config) { c.Sources[0].Grants = []string{campaignDef} }, []string{"patreon-identity", campaignDef, tierDef}},
 		{"publish_own_campaign without publish", func(c *Config) { c.Sources[0].Options["publish_own_campaign"] = true }, []string{"publish_own_campaign", "publish"}},
 		{"source deadline under 1ms", func(c *Config) { c.Sources[0].Deadline = 3500 }, []string{"deadline", "1ms"}},
@@ -78,7 +74,7 @@ func TestDecodeConfig_PatreonIdentity(t *testing.T) {
           - https://patreon.arkavo.com/attr/campaign
           - https://patreon.arkavo.com/attr/campaign-tier
         deadline: 3500ms
-        serve: identity
+        infer_unknown_as_free: true
 `)
 	cfg, present, err := DecodeConfig(in)
 	require.NoError(t, err)
@@ -87,6 +83,6 @@ func TestDecodeConfig_PatreonIdentity(t *testing.T) {
 	assert.Equal(t, 30*time.Second, cfg.IdentityEntities.CacheTTL)
 	require.Len(t, cfg.Sources, 1)
 	assert.Equal(t, 3500*time.Millisecond, cfg.Sources[0].Deadline)
-	assert.Equal(t, "identity", cfg.Sources[0].Options["serve"])
+	assert.Equal(t, true, cfg.Sources[0].Options["infer_unknown_as_free"])
 	assert.NotContains(t, cfg.String(), "from-env")
 }

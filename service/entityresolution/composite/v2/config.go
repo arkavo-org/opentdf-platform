@@ -50,13 +50,6 @@ const (
 	// optionClaim is the key in SourceConfig.Options naming the claim a
 	// token-claims source reads.
 	optionClaim = "claim"
-	// optionServe is the key in a patreon-identity source's options choosing
-	// what it grants from: serveToken (the default: the token, comparing with
-	// identity on the side) or serveIdentity.
-	optionServe   = "serve"
-	serveToken    = "token"
-	serveIdentity = "identity"
-
 	// movedToDeviceRules is where device rules went, for the refusals of
 	// what they replaced.
 	movedToDeviceRules = "device rules moved to device_rules in the policy file"
@@ -381,7 +374,7 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 	}
 	switch sc.Type {
 	case typePatreonToken, typePatreonIdentity:
-		opts, _, err := patreonSourceOptions(sc.Type, sc.Options)
+		opts, err := patreonOptions(sc.Options)
 		if err != nil {
 			return err
 		}
@@ -473,34 +466,9 @@ func patreonOptions(opts map[string]any) (patreon.SourceConfig, error) {
 		return cfg, err
 	}
 	if err = dec.Decode(opts); err != nil {
-		return cfg, fmt.Errorf("patreon-token options: %w", err)
+		return cfg, fmt.Errorf("patreon options: %w", err)
 	}
 	return cfg, nil
-}
-
-// patreonSourceOptions decodes the options of a patreon-token or
-// patreon-identity source. A patreon-identity source also reads serve,
-// token (the default) or identity.
-func patreonSourceOptions(typ string, opts map[string]any) (patreon.SourceConfig, string, error) {
-	serve := serveToken
-	if typ == typePatreonIdentity {
-		rest := make(map[string]any, len(opts))
-		for k, v := range opts {
-			if k != optionServe {
-				rest[k] = v
-			}
-		}
-		if raw, set := opts[optionServe]; set {
-			s, _ := raw.(string)
-			if s != serveToken && s != serveIdentity {
-				return patreon.SourceConfig{}, "", fmt.Errorf("serve must be %q or %q", serveToken, serveIdentity)
-			}
-			serve = s
-		}
-		opts = rest
-	}
-	cfg, err := patreonOptions(opts)
-	return cfg, serve, err
 }
 
 // rejectUnknownOptions refuses every option key outside allowed.

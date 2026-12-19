@@ -67,7 +67,6 @@ func TestRegister_BuildsComposite(t *testing.T) {
 func TestRegister_PatreonIdentity(t *testing.T) {
 	identityBody := strings.Replace(registerBody, `        type: patreon-token
 `, `        type: patreon-identity
-        serve: identity
         deadline: 3500ms
 `, 1)
 	require.NotEqual(t, registerBody, identityBody)
@@ -80,7 +79,7 @@ func TestRegister_PatreonIdentity(t *testing.T) {
 	require.NoError(t, err)
 	src, ok := svc.sources[0].src.(*patreonIdentitySource)
 	require.True(t, ok, "the patreon source is a patreon-identity source")
-	assert.Equal(t, serveIdentity, src.serve)
+	assert.Equal(t, svc.sources[0].id, src.id)
 	_, ok = src.looker.(*identityentities.Client)
 	assert.True(t, ok, "it looks up through the identity_entities client")
 	assert.Equal(t, 3500*time.Millisecond, svc.sources[0].deadline, "its own deadline")

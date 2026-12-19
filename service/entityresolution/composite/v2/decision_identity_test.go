@@ -10,7 +10,9 @@ import (
 	"time"
 
 	patreon "github.com/opentdf/platform/service/entityresolution/patreon/v2"
+	"github.com/opentdf/platform/service/entityresolution/source"
 	"github.com/opentdf/platform/service/internal/identityentities"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,7 +65,7 @@ func TestPatreonIdentity_ThroughTheV2PDP(t *testing.T) {
 		Grants: []string{campaignDef, tierDef}, PEPAssertable: true, PropertiesKey: "patreon",
 		Deadline: 2 * time.Second,
 	}
-	src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{InferUnknownAsFree: true}), client, serveIdentity, testLogger(t))
+	src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{InferUnknownAsFree: true}), client, sc.ID, testLogger(t))
 	cs := sourceOf(sc, src)
 	cs.deadline = sc.Deadline
 	svc := newTestService(t, pepConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{cs}, nil)
@@ -103,4 +105,78 @@ func TestPatreonIdentity_ThroughTheV2PDP(t *testing.T) {
 		signed := map[string]any{"iss": testIssuer, "sub": "arkavo:" + stranger, "arkavo_account_id": stranger, "exp": time.Now().Add(time.Hour)}
 		require.False(t, permitted(t, pdp, "arks-media", tokenIdentifier(signCWT(t, signed)), content...))
 	})
+}
+
+// identityCreatorAnswer is a GET /entities answer as identity writes it for
+// a creator who also backs a campaign: the envelope of authnz-rs
+// src/entities.rs and the arkavo_patreon keys its cwt::patreon_to_json
+// emits, optional ones and integers included (authnz-rs main, 75c11da9).
+// Nothing compares the token with identity before a cutover, so this fixture
+// is what holds the source to identity's shape.
+const identityCreatorAnswer = `{
+  "id": "arkavo:0715eaff-3d61-49e0-b553-c0cda78410b0",
+  "category": "subject",
+  "claims": {
+    "sub": "arkavo:0715eaff-3d61-49e0-b553-c0cda78410b0",
+    "arkavo_account_id": "0715eaff-3d61-49e0-b553-c0cda78410b0",
+    "username": "creator",
+    "did": "did:key:z6MkexampleCreator",
+    "arkavo_roles": ["user"],
+    "arkavo_entitlements": [
+      "https://patreon.arkavo.com/attr/campaign/value/111",
+      "https://patreon.arkavo.com/attr/campaign/value/222",
+      "https://patreon.arkavo.com/attr/campaign-tier/value/222_gold",
+      "https://patreon.arkavo.com/attr/arkavo-creator/value/publish"
+    ],
+    "arkavo_patreon": {
+      "role": "creator",
+      "patreon_user_id": "patreon-user-7",
+      "campaign_id": "111",
+      "memberships": [
+        {"campaign_id": "222", "patron_status": "active_patron", "tier_ids": ["9"],
+         "tier_slugs": ["gold"], "campaign_name": "Campaign 222", "creator_sub": "arkavo:5b0c0c0e-2f0e-4f6e-9a57-0d3f3f0f8a11"},
+        {"campaign_id": "333", "tier_ids": []}
+      ],
+      "owned_campaign": {"id": "111", "name": "Campaign 111", "tiers": [
+        {"id": "5", "title": "Supporter", "amount_cents": 500, "published": true},
+        {"id": "6"}
+      ]},
+      "verified_at": 1700000000,
+      "cache_expires_at": 1700000300
+    }
+  }
+}`
+
+// The real client and the Patreon source read identity's own answer: the
+// grants, the creator's own campaign to publish under, and the .patreon
+// view.
+func TestPatreonIdentity_ReadsIdentitysOwnAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth/token" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "svc", "expires_in": 3600})
+			return
+		}
+		_, _ = w.Write([]byte(identityCreatorAnswer))
+	}))
+	t.Cleanup(srv.Close)
+	client, err := identityentities.New(identityentities.Config{URL: srv.URL, ClientID: "opentdf-platform", ClientSecret: "s3cret"})
+	require.NoError(t, err)
+	src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{PublishOwnCampaign: true}), client, "patreon", testLogger(t))
+
+	res, err := src.Resolve(t.Context(), personSubject(map[string]any{}), source.Query{})
+	require.NoError(t, err)
+	require.Equal(t, source.OutcomeComplete, res.Outcome)
+	actions := map[string][]string{}
+	for _, g := range res.Grants {
+		actions[g.FQN] = append(actions[g.FQN], g.Actions...)
+	}
+	assert.Equal(t, map[string][]string{
+		patreonAttrNS + "campaign/value/111":           {"read", "publish"}, // the creator's own
+		patreonAttrNS + "campaign/value/222":           {"read"},
+		patreonAttrNS + "campaign-tier/value/222_gold": {"read"},
+	}, actions, "the creator entitlement is another source's")
+	assert.Equal(t, "active", res.Properties["status"])
+	assert.Equal(t, "gold", res.Properties["tier_slug"])
+	assert.Equal(t, "patreon-user-7", res.Properties["user_id"])
+	assert.Equal(t, []any{"222"}, res.Properties["campaign_ids"])
 }
