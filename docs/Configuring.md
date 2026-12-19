@@ -715,7 +715,6 @@ On the token route (the KAS rewrap and licence decisions) it verifies each token
 | `sources[].properties_key` | Key under which the source's properties appear in the entity representation (`patreon` keeps `.patreon.*` subject mappings). Unset drops them. Properties are not partitioned by capability: whatever a source puts under its key reaches every subject mapping that selects it, whatever definitions the source owns. So two sources sharing a key is a startup error. | |
 | `sources[].deadline` | Replaces `deadline` for this source alone, as a duration string. Every other source keeps the global one. | `deadline` |
 | `sources[].claim` | `token-claims` only: the claim holding attribute value FQNs. | |
-| `sources[].serve` | `patreon-identity` only: `token` grants from the token and compares with identity on the side; `identity` grants from identity. See [Patreon from identity](#composite-resolver-patreon-from-identity). | `token` |
 | `sources[].entitlements_namespace` | `patreon-token` and `patreon-identity` only: namespace of the `campaign` and `campaign-tier` definitions. | `patreon.arkavo.com` |
 | `sources[].infer_unknown_as_free` | `patreon-token` and `patreon-identity` only: give a subject with no `arkavo_patreon` claim the free `.patreon` view. | `false` |
 | `identity_entities` | How a `patreon-identity` source reaches identity; see [Patreon from identity](#composite-resolver-patreon-from-identity). | |
@@ -921,14 +920,13 @@ The device-class source also granted `https://arkavo.ai/attr/classification` by 
 
 #### Composite resolver: Patreon from identity
 
-A `patreon-identity` source grants what a `patreon-token` source grants (the `campaign` and `campaign-tier` values and the `.patreon` properties), but it can read them from identity instead of from the token: `GET /entities/arkavo:<arkavo_account_id>` on identity returns exactly the claims a token freshly minted for that account would carry (authnz-rs 0.26.0 or later). That lets tokens later drop the Patreon data. It replaces the `patreon-token` source, since one source owns a definition, and takes the same options, `publish_own_campaign` included: a creator's own campaign still needs the paid creator entitlement to publish.
+A `patreon-identity` source grants what a `patreon-token` source grants (the `campaign` and `campaign-tier` values and the `.patreon` properties), but reads them from identity and not from the token: `GET /entities/arkavo:<arkavo_account_id>` on identity returns exactly the claims a token freshly minted for that account would carry (authnz-rs 0.26.0 or later). That lets tokens drop the Patreon data. It replaces the `patreon-token` source, since one source owns a definition, and takes the same options, `publish_own_campaign` included: a creator's own campaign still needs the paid creator entitlement to publish.
 
-It covers only the two Patreon definitions. A `token-claims` source still reads its claim from the token, so the creator publish entitlement (`arkavo-creator/value/publish`) and every other `arkavo_entitlements` value must stay in tokens: with `serve: identity` and a token that carries none, a patron reads and a creator cannot publish.
+It covers only the two Patreon definitions. A `token-claims` source still reads its claim from the token, so the creator publish entitlement (`arkavo-creator/value/publish`) and every other `arkavo_entitlements` value must stay in tokens: with a token that carries none, a patron reads and a creator cannot publish.
 
-- `serve: token` (the default) grants from the token, exactly as `patreon-token` does. For each person, at most once a minute, it also asks identity in the background and logs at INFO when the two would grant differently (`patreon-identity: identity and the token grant differently`, with `only_token` and `only_identity`). It never waits for identity and never changes a decision. Run this first and read the log.
-- `serve: identity` grants from identity. While identity is unavailable, the last answer for the account is served, up to `stale_max_age`. With no answer that young, the person gets nothing from this source until identity answers. Give the source its own `deadline` covering `identity_entities.timeout`: on a cold Patreon snapshot identity waits up to 3 s.
+The source reads nothing from the token, and there is no mode that reads both: the token's Patreon claims are neither compared with identity's answer nor a fallback for it. While identity is unavailable, the last answer for the account is served, up to `stale_max_age`. With no answer that young, the person gets nothing from this source until identity answers. Give the source its own `deadline` covering `identity_entities.timeout`: on a cold Patreon snapshot identity waits up to 3 s.
 
-Only persons whose `arkavo_account_id` is an account UUID are looked up. On the chain route that is the account the PEP vouches for. Serving identity, every other subject (an agent, a device, a service client, whose account ID is `client:<id>`) is resolved as one with no Patreon data: nothing in its token grants, and it gets the free `.patreon` view when `infer_unknown_as_free` is set.
+Only persons whose `arkavo_account_id` is an account UUID are looked up. On the chain route that is the account the PEP vouches for. Every other subject (an agent, a device, a service client, whose account ID is `client:<id>`) is resolved as one with no Patreon data: nothing in its token grants, and it gets the free `.patreon` view when `infer_unknown_as_free` is set.
 
 | Field | Description | Default |
 | --- | --- | --- |
@@ -952,7 +950,6 @@ services:
     sources:
       - id: patreon
         type: patreon-identity
-        serve: token        # then identity, once the comparison log is quiet
         deadline: 4s
         issuer: https://identity.arkavo.net
         grants:
@@ -966,11 +963,11 @@ services:
         actions: [read, publish]
 ```
 
-Rollout:
-1. Identity must be 0.26.0 or later, with the client on `ENTITY_CLIENT_IDS` (the `purchase_lookup` client already is).
-2. Replace the `patreon-token` source with the block above, set to `serve: token`. Keep its other options as they are; dropping `publish_own_campaign` or `publish` from `actions` stops creators publishing under their campaign.
-3. Once the comparison log shows no differences, switch to `serve: identity`.
-4. Only then may tokens drop `arkavo_patreon` and the Patreon values. That also waits on the apps, which read both.
+Cutover. It is one config change and a restart; the two source types never run side by side for a definition.
+1. Before it: identity must be 0.26.0 or later, with the client on `ENTITY_CLIENT_IDS` (the `purchase_lookup` client already is). Ask identity for a known patron and a known creator with that client, and check that each answer's `arkavo_entitlements` and `arkavo_patreon` are what their tokens carry.
+2. Replace the `patreon-token` source with the block above. Keep its other options as they are; dropping `publish_own_campaign` or `publish` from `actions` stops creators publishing under their campaign.
+3. After the restart, `composite: identity lookup failed` at WARN means the client is refused or the URL is wrong, and every person is getting nothing from the source. To go back, restore the `patreon-token` source.
+4. Tokens may then drop `arkavo_patreon` and the Patreon values of `arkavo_entitlements`. That also waits on every other reader of them, the apps included.
 
 #### Composite resolver: agent status
 

@@ -1,5 +1,7 @@
 # Patreon entitlements from identity /entities: implementation plan
 
+> **Superseded in part (2026-12-19).** The shadow rollout below was dropped: the source has no `serve` option, never reads the token, and compares nothing. Moving to it is a hard cutover. `docs/Configuring.md`, "Patreon from identity", describes what was built.
+
 **Goal:** a composite ERS source that reads a person's Patreon campaign and campaign-tier grants (and the `.patreon` properties) from identity's `GET /entities/arkavo:<uuid>` instead of from the token, rolled out in shadow first.
 
 **Decisions (owner, 2026-10-27, relayed by the identity session; confirmed in this session with "go"):**

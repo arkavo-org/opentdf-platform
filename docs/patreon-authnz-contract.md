@@ -18,6 +18,6 @@ decision engine.
 The claim shapes are defined in authnz-rs, in `.claude/rules/patreon.md`.
 This file used to propose a `ResolveFanMemberships` RPC. It was never built:
 claims are materialized at mint, and identity's `GET /entities/arkavo:<uuid>`
-serves the same claims to service resolvers. A `patreon-identity` source can
-read the Patreon grants from there instead of from the token; see
+serves the same claims to service resolvers. A `patreon-identity` source
+reads the Patreon grants from there and not from the token; see
 [Patreon from identity](Configuring.md#composite-resolver-patreon-from-identity).
