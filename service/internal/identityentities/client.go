@@ -38,6 +38,7 @@ const (
 const (
 	ReasonUnavailable         = "identity unavailable"
 	ReasonPatreonUnavailable  = "identity has a Patreon link but no snapshot (503 patreon_unavailable)"
+	ReasonMarketUnavailable   = "identity could not check a linked market purchase (503 market_unavailable)"
 	ReasonMalformed           = "identity answer is malformed"
 	ReasonForbidden           = "misconfiguration: this platform's client is not on identity's ENTITY_CLIENT_IDS (403)"
 	ReasonUnauthorized        = "misconfiguration: identity rejected the service CWT after a fresh mint (401)"
@@ -145,14 +146,21 @@ func (c *Client) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("url", c.cfg.URL), slog.String("client_id", c.cfg.ClientID))
 }
 
+// ValidAccountID reports whether accountID is an account identity can be
+// asked about: a bare lowercase UUID, as identity writes arkavo_account_id.
+// A service client's "client:<id>" is not one.
+func ValidAccountID(accountID string) bool {
+	id, err := uuid.Parse(accountID)
+	return err == nil && id.String() == accountID
+}
+
 // Lookup returns identity's answer for accountID, a bare UUID. A cached
 // answer younger than cache_ttl is reused. Otherwise identity is asked,
 // unless it failed for this account within failure_backoff. When it is not
 // asked, or the call fails, an answer younger than stale_max_age is served
 // with Stale set; with none, the result is an *Error.
 func (c *Client) Lookup(ctx context.Context, accountID string) (Answer, error) {
-	id, err := uuid.Parse(accountID)
-	if err != nil || id.String() != accountID {
+	if !ValidAccountID(accountID) {
 		return Answer{}, &Error{Reason: ReasonMalformed, Cause: errors.New("account id is not a bare lowercase UUID")}
 	}
 	now := c.now()
@@ -333,8 +341,13 @@ func (c *Client) fetchOnce(ctx context.Context, accountID string, freshToken boo
 		return nil, nil //nolint:nilnil // a definite "no such account", not a failure
 	case http.StatusServiceUnavailable:
 		var eb errorBody
-		if json.NewDecoder(body).Decode(&eb) == nil && eb.Error == "patreon_unavailable" {
-			return nil, &Error{Reason: ReasonPatreonUnavailable}
+		if json.NewDecoder(body).Decode(&eb) == nil {
+			switch eb.Error {
+			case "patreon_unavailable":
+				return nil, &Error{Reason: ReasonPatreonUnavailable}
+			case "market_unavailable":
+				return nil, &Error{Reason: ReasonMarketUnavailable}
+			}
 		}
 		return nil, &httpStatusError{code: resp.StatusCode}
 	default:

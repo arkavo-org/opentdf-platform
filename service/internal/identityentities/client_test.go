@@ -187,6 +187,7 @@ func TestLookup_Failures(t *testing.T) {
 		reason  string
 	}{
 		"503 patreon_unavailable": {status(http.StatusServiceUnavailable, `{"error":"patreon_unavailable"}`), ReasonPatreonUnavailable},
+		"503 market_unavailable":  {status(http.StatusServiceUnavailable, `{"error":"market_unavailable"}`), ReasonMarketUnavailable},
 		"503 other":               {status(http.StatusServiceUnavailable, ``), ReasonUnavailable},
 		"500":                     {status(http.StatusInternalServerError, ``), ReasonUnavailable},
 		"403":                     {status(http.StatusForbidden, ``), ReasonForbidden},
@@ -392,6 +393,13 @@ func TestLookup_RefusesANonCanonicalAccountID(t *testing.T) {
 		assert.Equal(t, ReasonMalformed, lookupErr(t, err).Reason, id)
 	}
 	assert.Zero(t, f.count())
+}
+
+func TestValidAccountID(t *testing.T) {
+	assert.True(t, ValidAccountID(testAccount))
+	for _, id := range []string{"", "client:catalog-node", "arkavo:" + testAccount, strings.ToUpper(testAccount)} {
+		assert.False(t, ValidAccountID(id), id)
+	}
 }
 
 func TestClient_NeverPrintsTheSecret(t *testing.T) {

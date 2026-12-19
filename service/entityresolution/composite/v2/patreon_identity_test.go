@@ -145,12 +145,80 @@ func TestPatreonIdentity_ServeIdentityOnlyLooksUpPersons(t *testing.T) {
 		"agent":         {Kind: source.KindAgent, AccountID: identityAccount, Claims: map[string]any{}},
 		"device":        {Kind: source.KindDevice, AccountID: identityAccount, Claims: map[string]any{}},
 		"no account id": {Kind: source.KindPerson, Claims: map[string]any{}},
+		// A service client's arkavo_account_id is not an account to ask about.
+		"service client": {Kind: source.KindPerson, AccountID: "client:catalog-node", Claims: map[string]any{}},
+		"not canonical":  {Kind: source.KindPerson, AccountID: strings.ToUpper(identityAccount), Claims: map[string]any{}},
 	} {
 		res, err := src.Resolve(t.Context(), subj, source.Query{})
 		require.NoError(t, err, name)
 		assert.Equal(t, source.OutcomeNotApplicable, res.Outcome, name)
 	}
 	assert.Zero(t, looker.count())
+}
+
+// A subject identity is not asked about gets what patreon-token gives a
+// subject with no Patreon data: the free view under infer_unknown_as_free,
+// and nothing its own token claims.
+func TestPatreonIdentity_ServeIdentityUnaskedSubjectIsUnknown(t *testing.T) {
+	looker := &fakeLooker{}
+	log, _ := syncLogger()
+	src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{InferUnknownAsFree: true}), looker, serveIdentity, log)
+	claims := patronOf(identityAccount, "13167240", "supporter")
+	for name, subj := range map[string]source.Subject{
+		"agent":          {Kind: source.KindAgent, AccountID: identityAccount, Claims: claims},
+		"service client": {Kind: source.KindPerson, AccountID: "client:catalog-node", Claims: claims},
+	} {
+		res, err := src.Resolve(t.Context(), subj, source.Query{})
+		require.NoError(t, err, name)
+		assert.Equal(t, source.OutcomeComplete, res.Outcome, name)
+		assert.Empty(t, res.Grants, name)
+		assert.Equal(t, "free", res.Properties["tier_slug"], name)
+	}
+	assert.Zero(t, looker.count())
+}
+
+// Owning a Patreon campaign is not paying Arkavo: whichever claims the
+// source serves, the own campaign is read-only without the creator
+// entitlement, as under patreon-token.
+func TestPatreonIdentity_OwnCampaignPublishNeedsPaidEntitlement(t *testing.T) {
+	for _, serve := range []string{serveToken, serveIdentity} {
+		for name, paid := range map[string]bool{"paid": true, "unpaid": false} {
+			claims := creatorClaims(time.Now().Add(time.Hour))
+			want := []string{"read", "publish"}
+			if !paid {
+				claims["arkavo_entitlements"] = []any{creatorCampaign}
+				want = []string{"read"}
+			}
+			fromIdentity := map[string]any{
+				"arkavo_account_id":   creatorAccount,
+				"arkavo_patreon":      claims["arkavo_patreon"],
+				"arkavo_entitlements": claims["arkavo_entitlements"],
+			}
+			looker := &fakeLooker{answer: identityentities.Answer{Claims: fromIdentity, FetchedAt: time.Now()}}
+			log, _ := syncLogger()
+			sc := SourceConfig{
+				ID: "patreon", Type: typePatreonIdentity, Issuer: testIssuer,
+				Grants: []string{campaignDef, tierDef}, Actions: []string{"read", "publish"},
+				PropertiesKey: "patreon",
+			}
+			src := newPatreonIdentitySource(patreon.NewTokenSource(patreon.SourceConfig{PublishOwnCampaign: true}), looker, serve, log)
+			svc := newTestService(t, testConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{identityCoreSource(), sourceOf(sc, src)}, nil)
+			ev := tokenEvidence(t, svc, signCWT(t, claims))
+			assert.ElementsMatch(t, want, actionsFor(ev, creatorCampaign), serve+" "+name)
+		}
+	}
+}
+
+// Serving the token, a service client is never compared: identity has no
+// account to ask about.
+func TestPatreonIdentity_ServeTokenDoesNotCompareServiceClients(t *testing.T) {
+	looker := &fakeLooker{}
+	src, _ := newIdentitySource(looker, serveToken)
+	_, err := src.Resolve(t.Context(), source.Subject{Kind: source.KindPerson, AccountID: "client:catalog-node", Claims: map[string]any{}}, source.Query{})
+	require.NoError(t, err)
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	assert.Empty(t, src.compared)
 }
 
 func TestPatreonIdentity_ServeTokenGrantsFromTokenAndCompares(t *testing.T) {

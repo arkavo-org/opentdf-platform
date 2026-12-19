@@ -27,6 +27,11 @@ func TestValidate_PatreonIdentity(t *testing.T) {
 		cfg.Sources[0].Options["serve"] = serve
 		require.NoError(t, cfg.Validate(), serve)
 	}
+	// It takes patreon-token's options, publish_own_campaign included.
+	own := identityConfig()
+	own.Sources[0].Options["publish_own_campaign"] = true
+	own.Sources[0].Actions = []string{"read", actionPublish}
+	require.NoError(t, own.Validate())
 
 	tests := []struct {
 		name   string
@@ -38,6 +43,7 @@ func TestValidate_PatreonIdentity(t *testing.T) {
 		{"unknown serve", func(c *Config) { c.Sources[0].Options["serve"] = "both" }, []string{"serve"}},
 		{"unknown option", func(c *Config) { c.Sources[0].Options["srve"] = "identity" }, []string{"srve"}},
 		{"missing campaign-tier", func(c *Config) { c.Sources[0].Grants = []string{campaignDef} }, []string{"patreon-identity", campaignDef, tierDef}},
+		{"publish_own_campaign without publish", func(c *Config) { c.Sources[0].Options["publish_own_campaign"] = true }, []string{"publish_own_campaign", "publish"}},
 		{"source deadline under 1ms", func(c *Config) { c.Sources[0].Deadline = 3500 }, []string{"deadline", "1ms"}},
 	}
 	for _, tc := range tests {

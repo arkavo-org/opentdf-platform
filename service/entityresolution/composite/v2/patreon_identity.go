@@ -29,7 +29,8 @@ const (
 // with identity's on the side and logs any difference, so the switch to
 // identity can be checked in production first. Serving from identity, a
 // person whose lookup fails with no answer young enough to serve stale gets
-// nothing from it.
+// nothing from it, and a subject identity is not asked about (an agent, a
+// device, a service client) is resolved as one with no Patreon data.
 type patreonIdentitySource struct {
 	patreon source.Source
 	looker  identityentities.Looker
@@ -54,7 +55,9 @@ func newPatreonIdentitySource(patreonSrc source.Source, looker identityentities.
 
 // Resolve implements source.Source.
 func (s *patreonIdentitySource) Resolve(ctx context.Context, subj source.Subject, q source.Query) (source.Resolution, error) {
-	person := subj.Kind == source.KindPerson && subj.AccountID != ""
+	// Only a person's account is one identity can be asked about: a service
+	// client's arkavo_account_id is "client:<id>".
+	person := subj.Kind == source.KindPerson && identityentities.ValidAccountID(subj.AccountID)
 	if s.serve != serveIdentity {
 		res, err := s.patreon.Resolve(ctx, subj, q)
 		if person && err == nil && s.dueForComparison(subj.AccountID) {
@@ -64,7 +67,10 @@ func (s *patreonIdentitySource) Resolve(ctx context.Context, subj source.Subject
 		return res, err
 	}
 	if !person {
-		return source.Resolution{Outcome: source.OutcomeNotApplicable}, nil
+		// Nothing is read from the token, so no claim in it grants. The
+		// subject still gets the view infer_unknown_as_free gives a subject
+		// with no Patreon data, as under patreon-token.
+		return s.patreon.Resolve(ctx, fromIdentity(subj, identityentities.Answer{}), q)
 	}
 	answer, err := s.looker.Lookup(ctx, subj.AccountID)
 	if err != nil {
