@@ -35,7 +35,7 @@ func newCapability(sc SourceConfig) capability {
 		subjects:      map[source.Kind]bool{},
 		pepAssertable: sc.PEPAssertable,
 		ownValue: sc.Type == typePurchase || sc.Type == typeOwnAccount || sc.Type == typeFixed ||
-			sc.Type == typePatreonToken,
+			sc.Type == typePatreonToken || sc.Type == typePatreonIdentity,
 	}
 	for _, g := range sc.Grants {
 		if def, ok := definitionKey(g); ok {

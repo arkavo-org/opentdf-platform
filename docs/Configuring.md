@@ -706,16 +706,18 @@ On the token route (the KAS rewrap and licence decisions) it verifies each token
 | `evidence.previous_seal_keys` | Keys that open but never seal, for rotating `seal_key`. Same format. | `[]` |
 | `evidence.claims_chain_peps` | Client IDs of the PEPs whose unsealed claims chains are accepted. Empty accepts none. Each entry is the exact value the platform derives for the caller through `server.auth.policy.client_id_claim`; see below. | `[]` |
 | `sources[].id` | Unique source name, used in outcomes, provenance and logs. | |
-| `sources[].type` | `patreon-token` or `token-claims`. A `device-class` source fails startup: a device never grants, see [devices in a chain](#composite-resolver-devices-in-a-chain). | |
+| `sources[].type` | `patreon-token`, `patreon-identity` or `token-claims`. A `device-class` source fails startup: a device never grants, see [devices in a chain](#composite-resolver-devices-in-a-chain). | |
 | `sources[].issuer` | The one issuer (from `evidence.issuers`) whose tokens the source reads. | |
-| `sources[].grants` | Attribute definition FQNs (`https://<namespace>/attr/<name>`) the source owns. A grant outside them is dropped, and two sources listing the same definition is a startup error. A `patreon-token` source must list exactly `https://<entitlements_namespace>/attr/campaign` and `https://<entitlements_namespace>/attr/campaign-tier`. | |
+| `sources[].grants` | Attribute definition FQNs (`https://<namespace>/attr/<name>`) the source owns. A grant outside them is dropped, and two sources listing the same definition is a startup error. A `patreon-token` or `patreon-identity` source must list exactly `https://<entitlements_namespace>/attr/campaign` and `https://<entitlements_namespace>/attr/campaign-tier`. | |
 | `sources[].actions` | Actions the source's grants may carry. | `[read]` |
 | `sources[].subjects` | Subject kinds the source serves: `person`, `agent`, `device`. | all three |
 | `sources[].pep_assertable` | Whether the source also reads an allowlisted PEP's claims chain. | `false` |
 | `sources[].properties_key` | Key under which the source's properties appear in the entity representation (`patreon` keeps `.patreon.*` subject mappings). Unset drops them. Properties are not partitioned by capability: whatever a source puts under its key reaches every subject mapping that selects it, whatever definitions the source owns. So two sources sharing a key is a startup error. | |
+| `sources[].deadline` | Replaces `deadline` for this source alone, as a duration string. Every other source keeps the global one. | `deadline` |
 | `sources[].claim` | `token-claims` only: the claim holding attribute value FQNs. | |
-| `sources[].entitlements_namespace` | `patreon-token` only: namespace of the `campaign` and `campaign-tier` definitions. | `patreon.arkavo.com` |
-| `sources[].infer_unknown_as_free` | `patreon-token` only: give a subject with no `arkavo_patreon` claim the free `.patreon` view. | `false` |
+| `sources[].entitlements_namespace` | `patreon-token` and `patreon-identity` only: namespace of the `campaign` and `campaign-tier` definitions. | `patreon.arkavo.com` |
+| `sources[].infer_unknown_as_free` | `patreon-token` and `patreon-identity` only: give a subject with no `arkavo_patreon` claim the free `.patreon` view. | `false` |
+| `identity_entities` | How a `patreon-identity` source reaches identity; see [Patreon from identity](#composite-resolver-patreon-from-identity). | |
 | `constraints.agent_status` | Where to ask authnz-rs whether an agent is eligible; see [agent status](#composite-resolver-agent-status). Unset withholds every agent subject. | |
 
 **Supplying `seal_key`.** With the default config loader, `OPENTDF_SERVICES_ENTITYRESOLUTION_EVIDENCE_SEAL_KEY` sets `evidence.seal_key`, but only when the key is present in the YAML file (an empty value is enough: `seal_key: ""`), as for every environment variable in this section. Otherwise set it in the config file or a mounted config. Keep it secret: `ResolveEntities` honours whatever a valid seal holds, so anyone with the key can forge evidence that grants any entitlement.
@@ -761,7 +763,7 @@ Complete configs: [`examples/config/opentdf-patreon-prod.yaml`](../examples/conf
 **Catalog publishing.** The catalog node asks the platform whether a creator may `publish` a catalog under its envelope's one attribute (opentdf-platform#78). Two grants make the existing catalogs publishable:
 
 - **Own `creator` value:** an `own-account` source owning `https://arkavo.net/attr/creator` grants a person `creator/value/<arkavo_account_id>` (a canonical UUID, lowercased) with its configured actions, `read` and `publish`; `publish` only for a subject that also holds `https://patreon.arkavo.com/attr/arkavo-creator/value/publish`, so a viewer holds no publishing grant and `publishing_status` is never asked about one. It replaces the `token-claims` source that granted the same value read-only from `arkavo_entitlements`. Its rules are those of the `purchase` source: exactly one definition (never `purchase`), only `read`/`publish`, persons only, no options.
-- **Campaign value:** with `publish_own_campaign: true` on the `patreon-token` source, a campaign's creator also gets `publish` on `campaign/value/<id>`, when `arkavo_patreon` says `role: creator` with that `campaign_id` **and** the value is in `arkavo_entitlements`. The role alone never grants. Like the own-value sources, it also needs `https://patreon.arkavo.com/attr/arkavo-creator/value/publish` (the paid creator entitlement): without it the campaign stays read-only, since owning a campaign is not paying Arkavo. The source's `actions` must include `publish`; its tier and member grants stay `read`.
+- **Campaign value:** with `publish_own_campaign: true` on the `patreon-token` (or `patreon-identity`) source, a campaign's creator also gets `publish` on `campaign/value/<id>`, when `arkavo_patreon` says `role: creator` with that `campaign_id` **and** the value is in `arkavo_entitlements`. The role alone never grants. Like the own-value sources, it also needs `https://patreon.arkavo.com/attr/arkavo-creator/value/publish` (the paid creator entitlement): without it the campaign stays read-only, since owning a campaign is not paying Arkavo. The source's `actions` must include `publish`; its tier and member grants stay `read`.
 
 While `constraints.publishing_status` withholds a creator, every grant carrying `publish` loses it and keeps its other actions; `arkavo-creator` values are dropped as before. arks is asked only when the decision's action is `publish`, or unknown (`GetEntitlements`, which names none): the PDP passes the action to the ERS (`action`, an Arkavo fork field on both ERS requests), and for any other action the publishing grants are removed without asking, so a creator's reads make no call and their sealed evidence carries no `publish` arks never cleared.
 
@@ -915,6 +917,57 @@ The requirement above is the one this was built for: publishing needs an atteste
 5. tdf-iroh-s3 sends the device token. Until it does, a device it sends in a chain as claims is `unverified` and unbound, which denies the whole chain, and its direct claims route has no device, so do not add the publish requirement before steps 2 and 5 ship, or publishing is denied.
 
 The device-class source also granted `https://arkavo.ai/attr/classification` by class on the arkavo plane. Nothing grants it now; that waits on a device rule that can name a hierarchy attribute, designed with #63.
+
+#### Composite resolver: Patreon from identity
+
+A `patreon-identity` source grants what a `patreon-token` source grants (the `campaign` and `campaign-tier` values and the `.patreon` properties), but reads them from identity and not from the token: `GET /entities/arkavo:<arkavo_account_id>` on identity returns exactly the claims a token freshly minted for that account would carry (authnz-rs 0.26.0 or later). That lets tokens drop the Patreon data. It replaces the `patreon-token` source, since one source owns a definition, and takes the same options, `publish_own_campaign` included: a creator's own campaign still needs the paid creator entitlement to publish.
+
+It covers only the two Patreon definitions. A `token-claims` source still reads its claim from the token, so the creator publish entitlement (`arkavo-creator/value/publish`) and every other `arkavo_entitlements` value must stay in tokens: with a token that carries none, a patron reads and a creator cannot publish.
+
+The source reads nothing from the token, and there is no mode that reads both: the token's Patreon claims are neither compared with identity's answer nor a fallback for it. While identity is unavailable, the last answer for the account is served, up to `stale_max_age`. With no answer that young, the person gets nothing from this source until identity answers. Give the source its own `deadline` covering `identity_entities.timeout`: on a cold Patreon snapshot identity waits up to 3 s.
+
+Only persons whose `arkavo_account_id` is an account UUID are looked up. On the chain route that is the account the PEP vouches for. Every other subject (an agent, a device, a service client, whose account ID is `client:<id>`) is resolved as one with no Patreon data: nothing in its token grants, and it gets the free `.patreon` view when `infer_unknown_as_free` is set.
+
+| Field | Description | Default |
+| --- | --- | --- |
+| `identity_entities.url` | Identity's base URL. The service CWT is minted at `<url>/oauth/token` and sent in `X-Auth-Token`. https, or plain http on loopback. | |
+| `identity_entities.client_id` | The client that mints the service CWT. It must be on identity's `ENTITY_CLIENT_IDS`, which allows only the read; do not put it on `ADMIN_CLIENT_IDS`, which also allows writing entitlements. | |
+| `identity_entities.client_secret` | Its secret. Supply it with `OPENTDF_SERVICES_ENTITYRESOLUTION_IDENTITY_ENTITIES_CLIENT_SECRET`, keeping `client_secret: ""` in the file. | |
+| `identity_entities.timeout` | Bound on each call to identity. A cold lookup costs identity an account read, up to 3 s of Patreon work, and a publishing-state read. The first lookup after a restart also mints the service CWT, so it may take twice this; the source's `deadline` still caps how long a decision waits, and the lookup finishes in the background and fills the cache. At most `10s`. | `4s` |
+| `identity_entities.cache_ttl` | How long an answer is reused. At most `60s`; identity's own snapshot cache is 300 s. | `60s` |
+| `identity_entities.stale_max_age` | How old an answer may be and still be served while identity is unavailable. At most `1h`, the longest a person token lives, so it is never staler than token claims are today. | `1h` |
+| `identity_entities.failure_backoff` | How long a failed lookup is remembered. Meanwhile the account is served stale or, with nothing to serve, gets nothing at once instead of waiting out another timeout. At most `5m`. | `30s` |
+
+One lookup per account is in flight at a time. A 404 with identity's body `Entity not found` (an account identity does not know) and a 200 without `arkavo_patreon` (no Patreon link) are answers, not failures. A 503 `patreon_unavailable` or `market_unavailable`, any other 5xx, a timeout, an answer naming another account, and any other 404 (a wrong `url`, a proxy) are failures. A 401 after one fresh mint and a 403 are logged at WARN as misconfiguration.
+
+```yaml
+services:
+  entityresolution:
+    identity_entities:
+      url: https://identity.arkavo.net
+      client_id: opentdf-platform
+      client_secret: ""   # OPENTDF_SERVICES_ENTITYRESOLUTION_IDENTITY_ENTITIES_CLIENT_SECRET
+    sources:
+      - id: patreon
+        type: patreon-identity
+        deadline: 4s
+        issuer: https://identity.arkavo.net
+        grants:
+          - https://patreon.arkavo.com/attr/campaign
+          - https://patreon.arkavo.com/attr/campaign-tier
+        properties_key: patreon
+        pep_assertable: true
+        infer_unknown_as_free: true
+        # Keep whatever the patreon-token source it replaces has.
+        publish_own_campaign: true
+        actions: [read, publish]
+```
+
+Cutover. It is one config change and a restart; the two source types never run side by side for a definition.
+1. Before it: identity must be 0.26.0 or later, with the client on `ENTITY_CLIENT_IDS` (the `purchase_lookup` client already is). Ask identity for a known patron and a known creator with that client, and check that each answer's `arkavo_entitlements` and `arkavo_patreon` are what their tokens carry.
+2. Replace the `patreon-token` source with the block above. Keep its other options as they are; dropping `publish_own_campaign` or `publish` from `actions` stops creators publishing under their campaign.
+3. After the restart, read as a known patron. `composite: identity lookup failed` at WARN means identity refuses the client: it is not on `ENTITY_CLIENT_IDS`, or its id or secret is wrong. A wrong `url` or an unreachable identity logs the same message at DEBUG only. In each case every person is getting nothing from the source. To go back, restore the `patreon-token` source.
+4. Tokens may then drop `arkavo_patreon` and the Patreon values of `arkavo_entitlements`. That also waits on every other reader of them, the apps included.
 
 #### Composite resolver: agent status
 

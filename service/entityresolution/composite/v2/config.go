@@ -20,6 +20,7 @@ import (
 	"github.com/opentdf/platform/service/entityresolution/source"
 	"github.com/opentdf/platform/service/internal/agentstatus"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/identityentities"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
 	"github.com/opentdf/platform/service/internal/purchasestatus"
 	"github.com/opentdf/platform/service/pkg/config"
@@ -37,10 +38,11 @@ const (
 	redacted        = "[REDACTED]"
 
 	// Source types.
-	typePatreonToken = "patreon-token"
-	typeTokenClaims  = "token-claims"
-	typePurchase     = "purchase"
-	typeOwnAccount   = "own-account"
+	typePatreonToken    = "patreon-token"
+	typeTokenClaims     = "token-claims"
+	typePatreonIdentity = "patreon-identity"
+	typePurchase        = "purchase"
+	typeOwnAccount      = "own-account"
 	// removedTypeDeviceClass was a source granting by device class. Devices
 	// never grant, so Validate refuses it by name.
 	removedTypeDeviceClass = "device-class"
@@ -48,7 +50,6 @@ const (
 	// optionClaim is the key in SourceConfig.Options naming the claim a
 	// token-claims source reads.
 	optionClaim = "claim"
-
 	// movedToDeviceRules is where device rules went, for the refusals of
 	// what they replaced.
 	movedToDeviceRules = "device rules moved to device_rules in the policy file"
@@ -65,6 +66,10 @@ type Config struct {
 	// PurchaseLookup unset leaves buyers ungranted: the purchase source grants
 	// only a creator's own value. A partial block is a startup error.
 	PurchaseLookup purchasestatus.Config `mapstructure:"purchase_lookup"`
+	// IdentityEntities is how a patreon-identity source reaches identity's
+	// GET /entities. It sits here rather than in the source so its client
+	// secret can come from the environment, which cannot reach a list item.
+	IdentityEntities identityentities.Config `mapstructure:"identity_entities"`
 }
 
 // EvidenceConfig configures who may issue the tokens the sources read and
@@ -102,6 +107,8 @@ type SourceConfig struct {
 	Subjects      []source.Kind `mapstructure:"subjects"`
 	PEPAssertable bool          `mapstructure:"pep_assertable"`
 	PropertiesKey string        `mapstructure:"properties_key"`
+	// Deadline replaces the global deadline for this source. Zero keeps it.
+	Deadline time.Duration `mapstructure:"deadline"`
 	// Options holds the type-specific keys: claim, the patreon source's
 	// entitlements_namespace and infer_unknown_as_free, and the fixed
 	// source's values and publishers.
@@ -148,6 +155,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("agent_status_url", c.Constraints.AgentStatus.URL),
 		slog.String("publishing_status_url", c.Constraints.PublishingStatus.URL),
 		slog.String("purchase_lookup_url", c.PurchaseLookup.URL),
+		slog.String("identity_entities_url", c.IdentityEntities.URL),
 	)
 }
 
@@ -202,6 +210,16 @@ func (c Config) Validate() error {
 	}
 	if err := validateSources(c.Sources, issuers); err != nil {
 		return err
+	}
+	if c.IdentityEntities.Enabled() {
+		if err := c.IdentityEntities.Validate(); err != nil {
+			return err
+		}
+	}
+	for _, sc := range c.Sources {
+		if sc.Type == typePatreonIdentity && !c.IdentityEntities.Enabled() {
+			return fmt.Errorf("source %q: a patreon-identity source needs identity_entities", sc.ID)
+		}
 	}
 	// An empty map is let through: the config loader drops it, so it cannot
 	// be told from an absent key, and it caps nothing.
@@ -327,7 +345,7 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 
 func (sc SourceConfig) validate(issuers map[string]bool) error {
 	switch sc.Type {
-	case typePatreonToken, typeTokenClaims, typePurchase, typeOwnAccount, typeFixed:
+	case typePatreonToken, typeTokenClaims, typePatreonIdentity, typePurchase, typeOwnAccount, typeFixed:
 	case removedTypeDeviceClass:
 		return fmt.Errorf("type %q was removed: devices never grant; %s", sc.Type, movedToDeviceRules)
 	default:
@@ -335,6 +353,9 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 	}
 	if sc.Issuer == "" || !issuers[sc.Issuer] {
 		return fmt.Errorf("issuer %q is not one of evidence.issuers", sc.Issuer)
+	}
+	if sc.Deadline != 0 && sc.Deadline < minDeadline {
+		return fmt.Errorf("deadline must be at least %s, got %s: write a duration string such as 3500ms (a bare number is nanoseconds)", minDeadline, sc.Deadline)
 	}
 	for _, k := range sc.Subjects {
 		switch k {
@@ -352,7 +373,7 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 		owned[def] = true
 	}
 	switch sc.Type {
-	case typePatreonToken:
+	case typePatreonToken, typePatreonIdentity:
 		opts, err := patreonOptions(sc.Options)
 		if err != nil {
 			return err
@@ -361,7 +382,7 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 		// anything else, or missing one, would drop its grants silently.
 		want := opts.Definitions()
 		if !ownsExactly(owned, want) {
-			return fmt.Errorf("a patreon-token source's grants must be exactly %s and %s, the definitions in its entitlements_namespace", want[0], want[1])
+			return fmt.Errorf("a %s source's grants must be exactly %s and %s, the definitions in its entitlements_namespace", sc.Type, want[0], want[1])
 		}
 		if opts.PublishOwnCampaign && !slices.Contains(sc.Actions, actionPublish) {
 			return errors.New("publish_own_campaign needs publish in the source's actions")
@@ -445,7 +466,7 @@ func patreonOptions(opts map[string]any) (patreon.SourceConfig, error) {
 		return cfg, err
 	}
 	if err = dec.Decode(opts); err != nil {
-		return cfg, fmt.Errorf("patreon-token options: %w", err)
+		return cfg, fmt.Errorf("patreon options: %w", err)
 	}
 	return cfg, nil
 }
