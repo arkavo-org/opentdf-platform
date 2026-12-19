@@ -27,13 +27,7 @@ var sourceFactories = map[string]func(SourceConfig) (source.Source, error){
 		}
 		return patreon.NewTokenSource(cfg), nil
 	},
-	typeTokenClaims: func(sc SourceConfig) (source.Source, error) {
-		claim, _ := sc.Options[optionClaim].(string)
-		if claim == "" {
-			return nil, errors.New("a token-claims source needs a non-empty string claim")
-		}
-		return newTokenClaimsSource(claim, sc.Grants), nil
-	},
+	typeTokenClaims: buildClaimsSource,
 	typeOwnAccount: func(sc SourceConfig) (source.Source, error) {
 		if len(sc.Grants) != 1 {
 			return nil, errors.New("an own-account source needs exactly one definition")
@@ -49,17 +43,38 @@ var sourceFactories = map[string]func(SourceConfig) (source.Source, error){
 	},
 }
 
-// buildPatreonIdentity builds a patreon-identity source over identity.
-// Validate has already required identity_entities for it.
-func buildPatreonIdentity(sc SourceConfig, identity *identityentities.Client, log *logger.Logger) (source.Source, error) {
-	if identity == nil {
-		return nil, errors.New("a patreon-identity source needs identity_entities")
+// buildClaimsSource builds the source that grants the values of sc's
+// definitions listed in the claim sc names.
+func buildClaimsSource(sc SourceConfig) (source.Source, error) {
+	claim, _ := sc.Options[optionClaim].(string)
+	if claim == "" {
+		return nil, fmt.Errorf("a %s source needs a non-empty string claim", sc.Type)
 	}
-	cfg, err := patreonOptions(sc.Options)
+	return newTokenClaimsSource(claim, sc.Grants), nil
+}
+
+// buildIdentitySource builds a source that reads identity (see
+// SourceConfig.readsIdentity) over the source that reads the claims.
+// Validate has already required identity_entities for it.
+func buildIdentitySource(sc SourceConfig, identity *identityentities.Client, log *logger.Logger) (source.Source, error) {
+	if identity == nil {
+		return nil, fmt.Errorf("a %s source needs identity_entities", sc.Type)
+	}
+	if sc.Type == typePatreonIdentity {
+		cfg, err := patreonOptions(sc.Options)
+		if err != nil {
+			return nil, err
+		}
+		return newIdentitySource(patreon.NewTokenSource(cfg), identity, sc.ID, sc.Type, false, log), nil
+	}
+	inner, err := buildClaimsSource(sc)
 	if err != nil {
 		return nil, err
 	}
-	return newPatreonIdentitySource(patreon.NewTokenSource(cfg), identity, sc.ID, log), nil
+	// An identity-claims source also serves agents, whose delegated
+	// entitlements ride their own token: identity is asked about persons
+	// only, and every other subject keeps its token.
+	return newIdentitySource(inner, identity, sc.ID, sc.Type, true, log), nil
 }
 
 // Register builds the composite resolver from the service config: it decodes
@@ -101,8 +116,8 @@ func Register(in config.ServiceConfig, log *logger.Logger) (*Service, error) {
 		}
 		lookup = client
 	}
-	// One identity client serves every patreon-identity source, so they
-	// share its cache.
+	// One identity client serves every source that reads identity, so they
+	// share its cache and one lookup per account.
 	var identity *identityentities.Client
 	if cfg.IdentityEntities.Enabled() {
 		identity, err = identityentities.New(cfg.IdentityEntities)
@@ -119,8 +134,8 @@ func Register(in config.ServiceConfig, log *logger.Logger) (*Service, error) {
 		}
 		var src source.Source
 		var sErr error
-		if sc.Type == typePatreonIdentity {
-			src, sErr = buildPatreonIdentity(sc, identity, log)
+		if sc.readsIdentity() {
+			src, sErr = buildIdentitySource(sc, identity, log)
 		} else {
 			build, ok := sourceFactories[sc.Type]
 			if !ok {
