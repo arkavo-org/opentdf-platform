@@ -108,6 +108,9 @@ services:
           - https://patreon.arkavo.com/attr/arkavo-creator   # the publish entitlement
         actions: [publish]
         pep_assertable: true
+        # To read a person's entitlements from identity and not from the
+        # token, make this `type: identity-claims` with the same `deadline`
+        # as the patreon-identity source, in the same change as that one.
 
       # A creator's own value, creator/value/<arkavo account id>, which lets a
       # creator with no Patreon campaign open their own content and catalog
