@@ -211,7 +211,7 @@ func (p *JustInTimePDP) GetDecision(
 
 		p.auditDecision(
 			ctx,
-			&entityresolutionV2.EntityRepresentation{OriginalId: regResValueFQN},
+			auditedActor{id: regResValueFQN, entityID: regResValueFQN},
 			action,
 			entitledWithAnyObligationsSatisfied,
 			entitlements,
@@ -262,7 +262,7 @@ func (p *JustInTimePDP) GetDecision(
 		entityAllPermitted := entityRepresentationDecision.AllPermitted && allObligationsSatisfied
 		p.auditDecision(
 			ctx,
-			entityRep,
+			actorOf(entityRep),
 			action,
 			entityAllPermitted,
 			entitlements,
@@ -549,17 +549,49 @@ func narrowEntityEntitlements(
 	}
 }
 
+// unverifiedActorPrefix starts the audited actor of a subject no verified
+// token names. No verified actor ID starts with it.
+const unverifiedActorPrefix = "unverified:"
+
+// callerClientID is the authenticated client that asked for the decision, as
+// the platform's own authentication recorded it, never a request header's word.
+func callerClientID(ctx context.Context) string {
+	id, err := ctxAuth.GetClientIDFromContext(ctx, true)
+	switch {
+	case errors.Is(err, ctxAuth.ErrConflictClientID):
+		return "conflict"
+	case err != nil:
+		return "none"
+	}
+	return id
+}
+
+// auditedActor is who a decision's audit event names.
+type auditedActor struct {
+	id string
+	// entityID is the ID the request, or the resolver, gave the entity.
+	entityID string
+	subject  chainsubject.Subject
+	verified bool
+}
+
+// actorOf is the person rep's token named, when the resolver verified one (see
+// chainsubject). Otherwise it is rep's ID, which in a chain is the caller's
+// word, behind unverifiedActorPrefix, so it never reads as a verified actor.
+func actorOf(rep *entityresolutionV2.EntityRepresentation) auditedActor {
+	id := rep.GetOriginalId()
+	if subject, ok := chainsubject.FromRepresentation(rep); ok {
+		return auditedActor{id: subject.ActorID, entityID: id, subject: subject, verified: true}
+	}
+	return auditedActor{id: unverifiedActorPrefix + id, entityID: id}
+}
+
 // auditDecision logs a GetDecisionV2 audit event with obligation information.
 // The auditResourceDecisions parameter should contain the full obligation context including
 // for non-entitled resources, which is intentionally excluded from the actual response.
-//
-// The actor is the person rep's token named, when the resolver verified one
-// (see chainsubject). Otherwise it is rep's ID, which in a chain is the
-// caller's word, and the event says the subject is not verified. The event
-// always carries that ID and the caller.
 func (p *JustInTimePDP) auditDecision(
 	ctx context.Context,
-	rep *entityresolutionV2.EntityRepresentation,
+	actor auditedActor,
 	action *policy.Action,
 	allPermitted bool,
 	entitlements map[string][]*policy.Action,
@@ -573,17 +605,13 @@ func (p *JustInTimePDP) auditDecision(
 		auditDecision = audit.GetDecisionResultPermit
 	}
 
-	actorID := rep.GetOriginalId()
-	subject, verified := chainsubject.FromRepresentation(rep)
-	if verified {
-		actorID = subject.ActorID
-	}
-
 	p.logger.Audit.GetDecisionV2(ctx, audit.GetDecisionV2EventParams{
-		EntityID:                       actorID,
-		RequestEntityID:                rep.GetOriginalId(),
-		SubjectVerified:                verified,
-		AccountID:                      subject.AccountID,
+		EntityID:                       actor.id,
+		RequestEntityID:                actor.entityID,
+		SubjectVerified:                actor.verified,
+		AccountID:                      actor.subject.AccountID,
+		Issuer:                         actor.subject.Issuer,
+		Caller:                         callerClientID(ctx),
 		ActionName:                     action.GetName(),
 		Decision:                       auditDecision,
 		Entitlements:                   entitlements,

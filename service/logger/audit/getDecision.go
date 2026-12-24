@@ -49,9 +49,13 @@ type GetDecisionV2EventParams struct {
 	// RequestEntityID is the ID the decision request gave the entity.
 	RequestEntityID string
 	// SubjectVerified is whether EntityID comes from a token the entity
-	// resolver verified, and AccountID the account that token named.
-	SubjectVerified                bool
-	AccountID                      string
+	// resolver verified, AccountID the account that token named and Issuer
+	// who issued it.
+	SubjectVerified bool
+	AccountID       string
+	Issuer          string
+	// Caller is the authenticated client that asked.
+	Caller                         string
 	ActionName                     string
 	Decision                       DecisionResult
 	Entitlements                   subjectmappingbuiltin.AttributeValueFQNsToActions
@@ -127,7 +131,8 @@ func CreateV2GetDecisionEvent(ctx context.Context, params GetDecisionV2EventPara
 		"entity_id":                         params.RequestEntityID,
 		"subject_verified":                  params.SubjectVerified,
 		"account_id":                        params.AccountID,
-		"caller":                            auditDataFromContext.ActorID,
+		"issuer":                            params.Issuer,
+		"caller":                            params.Caller,
 	}
 
 	return &EventObject{

@@ -25,11 +25,13 @@ type Subject struct {
 	Sub     string
 	// AccountID is empty when the token carries none.
 	AccountID string
+	// Issuer is the token's. A sub is unique only within it.
+	Issuer string
 }
 
 // Props renders s for a representation's AdditionalProps.
 func (s Subject) Props() map[string]any {
-	return map[string]any{"actor_id": s.ActorID, "sub": s.Sub, "account_id": s.AccountID}
+	return map[string]any{"actor_id": s.ActorID, "sub": s.Sub, "account_id": s.AccountID, "issuer": s.Issuer}
 }
 
 // FromRepresentation returns the verified subject rep carries, if any. One
@@ -45,6 +47,7 @@ func FromRepresentation(rep *entityresolutionV2.EntityRepresentation) (Subject, 
 			ActorID:   f["actor_id"].GetStringValue(),
 			Sub:       f["sub"].GetStringValue(),
 			AccountID: f["account_id"].GetStringValue(),
+			Issuer:    f["issuer"].GetStringValue(),
 		}
 		return s, s.ActorID != "" && s.Sub != ""
 	}

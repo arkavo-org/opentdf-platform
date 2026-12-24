@@ -695,7 +695,7 @@ func representation(id string, ev evidence, device *chaindevice.Device) (*entity
 	}
 	if ev.verified && ev.Sub != "" {
 		props[chainsubject.PropKey] = chainsubject.Subject{
-			ActorID: subjectEphemeralID(ev.Sub), Sub: ev.Sub, AccountID: ev.AccountID,
+			ActorID: subjectEphemeralID(ev.Sub), Sub: ev.Sub, AccountID: ev.AccountID, Issuer: ev.Iss,
 		}.Props()
 	}
 	if ev.Notes != nil {

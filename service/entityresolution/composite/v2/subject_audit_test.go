@@ -19,6 +19,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	authzV2 "github.com/opentdf/platform/protocol/go/authorization/v2"
 	"github.com/opentdf/platform/protocol/go/policy"
+	sdkAudit "github.com/opentdf/platform/sdk/audit"
 	"github.com/opentdf/platform/service/entityresolution/source"
 	access "github.com/opentdf/platform/service/internal/access/v2"
 	"github.com/opentdf/platform/service/internal/auth"
@@ -33,32 +34,58 @@ import (
 
 const victimID = subjectEphemeralIDPrefix + "victim"
 
-// decideAudited asks pdp for one read decision as the server does, inside
-// the audit interceptor, and returns the answer and its audit event.
-func decideAudited(t *testing.T, pdp *access.JustInTimePDP, caller string, id *authzV2.EntityIdentifier, fqns ...string) (bool, map[string]any) {
+// decideAudited asks pdp for one read decision through the interceptors the
+// platform's IPC server runs, authentication then audit, as the client caller,
+// and returns the answer and the audit events. The request also carries the
+// headers a caller could claim another identity with.
+func decideAudited(t *testing.T, pdp *access.JustInTimePDP, caller string, id *authzV2.EntityIdentifier, fqns ...string) (bool, []map[string]any) {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	log := slog.New(slog.NewJSONHandler(buf, nil))
 	var permitted bool
-	_, err := audit.ContextServerInterceptor(log)(func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
-		ctx = callerContext(audit.ContextWithActorID(ctx, caller), caller)
+	decide := func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
 		d, err := pdp.GetDecision(ctx, id, &policy.Action{Name: "read"}, resourceOf(fqns...), nil, nil)
 		if err == nil {
 			permitted = d.AllPermitted
 		}
 		return nil, err
-	})(t.Context(), connect.NewRequest(&authzV2.GetDecisionRequest{}))
-	require.NoError(t, err)
-	var rec struct {
-		Audit map[string]any `json:"audit"`
 	}
-	require.NoError(t, json.Unmarshal(buf.Bytes(), &rec), "one event: %s", buf)
-	return permitted, rec.Audit
+	audited := audit.ContextServerInterceptor(slog.New(slog.NewJSONHandler(buf, nil)))(decide)
+	req := connect.NewRequest(&authzV2.GetDecisionRequest{})
+	req.Header().Set("X-Ipc-Auth-Client-Id", caller)
+	req.Header().Set(sdkAudit.ActorIDHeaderKey.String(), "forged-caller")
+	_, err := auth.Authentication{}.IPCUnaryServerInterceptor()(audited)(t.Context(), req)
+	require.NoError(t, err)
+	var events []map[string]any
+	for lines := json.NewDecoder(buf); lines.More(); {
+		var rec struct {
+			Audit map[string]any `json:"audit"`
+		}
+		require.NoError(t, lines.Decode(&rec))
+		events = append(events, rec.Audit)
+	}
+	require.Len(t, events, len(id.GetEntityChain().GetEntities())+tokenEvents(id))
+	return permitted, events
+}
+
+// tokenEvents is how many subjects a token identifier resolves to.
+func tokenEvents(id *authzV2.EntityIdentifier) int {
+	if id.GetToken() != nil {
+		return 1
+	}
+	return 0
+}
+
+func actorOf(t *testing.T, event map[string]any) string {
+	t.Helper()
+	actor, _ := event["actor"].(map[string]any)
+	id, isString := actor["id"].(string)
+	require.True(t, isString)
+	return id
 }
 
 // The audited actor is the person of the verified token on every route,
 // whatever ID the caller gives the entity. Without a verified token it is the
-// caller's ID, marked unverified.
+// caller's ID behind a prefix no verified actor has.
 func TestDecisionAudit_NamesTheVerifiedPerson(t *testing.T) {
 	svc := newTestService(t, pepConfig(), verifiersFor(&fakeVerifier{}),
 		[]configuredSource{pepPatreonSource(), identityCoreSource()}, nil)
@@ -95,24 +122,25 @@ func TestDecisionAudit_NamesTheVerifiedPerson(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			permit, event := decideAudited(t, pdp, tc.caller, tc.id, creatorCampaign)
+			permit, events := decideAudited(t, pdp, tc.caller, tc.id, creatorCampaign)
+			event := events[0]
 
 			assert.Equal(t, tc.permit, permit)
-			verified, account := tc.actor != "", ""
+			verified, account, issuer := tc.actor != "", "", ""
 			if verified {
-				account = creatorAccount
+				account, issuer = creatorAccount, testIssuer
 			} else {
-				tc.actor = tc.entityID
+				tc.actor = "unverified:" + tc.entityID
 			}
-			actor, _ := event["actor"].(map[string]any)
-			assert.Equal(t, tc.actor, actor["id"])
+			assert.Equal(t, tc.actor, actorOf(t, event))
 			object, _ := event["object"].(map[string]any)
 			assert.Equal(t, tc.actor+"-read", object["id"])
 			meta, _ := event["eventMetaData"].(map[string]any)
 			assert.Equal(t, verified, meta["subject_verified"])
 			assert.Equal(t, account, meta["account_id"])
+			assert.Equal(t, issuer, meta["issuer"])
 			assert.Equal(t, tc.entityID, meta["entity_id"])
-			assert.Equal(t, tc.caller, meta["caller"])
+			assert.Equal(t, tc.caller, meta["caller"], "the authenticated client, not a header's word")
 		})
 	}
 }
@@ -135,7 +163,25 @@ func TestSubjectToken_TwoPersons(t *testing.T) {
 
 	pdp := pdpFor(t, svc, patreonPolicy)
 	assert.True(t, permitted(t, pdp, "any-client", chainIdentifier(creator), creatorCampaign))
-	assert.False(t, permitted(t, pdp, "any-client", chainIdentifier(creator, second), creatorCampaign), "all must be entitled")
+
+	permit, events := decideAudited(t, pdp, "any-client", chainIdentifier(creator, second), creatorCampaign)
+	assert.False(t, permit, "all must be entitled")
+	results := map[string]any{}
+	for _, event := range events {
+		action, _ := event["action"].(map[string]any)
+		results[actorOf(t, event)] = action["result"]
+	}
+	assert.Equal(t, map[string]any{
+		subjectEphemeralIDPrefix + creatorSub:          "success",
+		subjectEphemeralIDPrefix + "did:key:z6Mkother": "failure",
+	}, results)
+
+	// An unverified entity named after someone, beside a valid token, is not
+	// audited as that person.
+	_, events = decideAudited(t, pdp, "any-client",
+		chainIdentifier(creator, claimsEntity(t, victimID, catalogCreatorClaims())), creatorCampaign)
+	assert.ElementsMatch(t, []string{subjectEphemeralIDPrefix + creatorSub, "unverified:" + victimID},
+		[]string{actorOf(t, events[0]), actorOf(t, events[1])})
 }
 
 // A device of another account does not bind to the token's person, and an
@@ -175,12 +221,11 @@ func TestReview_ThroughAChain(t *testing.T) {
 			claims["arkavo_entitlements"] = []any{publishValue}
 			claims[chaindevice.SubjectTokenClaim] = signCWT(t, tc.token)
 
-			permit, event := decideAudited(t, pdpFor(t, svc, patreonPolicy), testPEP,
+			permit, events := decideAudited(t, pdpFor(t, svc, patreonPolicy), testPEP,
 				chainIdentifier(claimsEntity(t, victimID, claims)), reportedCreator)
 
 			assert.Equal(t, tc.want, permit)
-			actor, _ := event["actor"].(map[string]any)
-			assert.Equal(t, subjectEphemeralIDPrefix+moderatorAccount, actor["id"])
+			assert.Equal(t, subjectEphemeralIDPrefix+moderatorAccount, actorOf(t, events[0]))
 			resolved := logRecord(t, buf, "composite: resolved the person of a subject token")
 			assert.Equal(t, victimID, resolved["entity_id"])
 			assert.Equal(t, moderatorAccount, resolved["sub"])

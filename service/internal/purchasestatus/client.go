@@ -47,6 +47,7 @@ type Client struct {
 
 	mu    sync.Mutex
 	cache map[string]cached // buyer + "/" + creator
+	asked uint64            // numbers the lookups in the order they started
 }
 
 // grantMargin is how long a yes outlives its last reuse. The resolver judges
@@ -60,6 +61,7 @@ type cached struct {
 	reuse time.Time
 	until time.Time
 	no    bool
+	asked uint64 // the lookup it came from
 }
 
 // New validates cfg. The service CWT is minted on first use.
@@ -121,10 +123,14 @@ func (c *Client) Lookup(ctx context.Context, buyer, creator string) (time.Time, 
 		}
 		return hit.until, nil
 	}
+	c.mu.Lock()
+	c.asked++
+	asked := c.asked
+	c.mu.Unlock()
 	expires, err := c.fetch(ctx, buyer, creator)
 	now := c.now()
 	if errors.Is(err, ErrNoPurchase) || (err == nil && !expires.After(now)) {
-		c.store(key, cached{reuse: now.Add(c.cacheTTL), no: true}, now)
+		c.store(key, cached{reuse: now.Add(c.cacheTTL), no: true, asked: asked}, now)
 		return time.Time{}, ErrNoPurchase
 	}
 	if err != nil {
@@ -134,7 +140,7 @@ func (c *Client) Lookup(ctx context.Context, buyer, creator string) (time.Time, 
 	if expires.Before(until) {
 		until = expires
 	}
-	c.store(key, cached{reuse: until.Add(-grantMargin), until: until}, now)
+	c.store(key, cached{reuse: until.Add(-grantMargin), until: until, asked: asked}, now)
 	return until, nil
 }
 
@@ -142,16 +148,14 @@ func (c *Client) cached(key string) (cached, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	hit, ok := c.cache[key]
-	if !ok {
-		return cached{}, false
-	}
-	if !c.now().Before(hit.reuse) {
-		delete(c.cache, key)
+	// A lapsed answer stays for store to compare with, until the sweep.
+	if !ok || !c.now().Before(hit.reuse) {
 		return cached{}, false
 	}
 	return hit, true
 }
 
+// store keeps answer, unless a lookup that started later has already answered.
 func (c *Client) store(key string, answer cached, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -162,7 +166,8 @@ func (c *Client) store(key string, answer cached, now time.Time) {
 			}
 		}
 	}
-	if _, ok := c.cache[key]; !ok && len(c.cache) >= maxCacheEntries {
+	prev, ok := c.cache[key]
+	if (ok && prev.asked > answer.asked) || (!ok && len(c.cache) >= maxCacheEntries) {
 		return
 	}
 	c.cache[key] = answer

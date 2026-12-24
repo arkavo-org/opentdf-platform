@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,6 +245,52 @@ func TestConfig_Validate(t *testing.T) {
 			c := ok
 			mutate(&c)
 			require.Error(t, c.Validate())
+		})
+	}
+}
+
+// A lookup that started earlier but answers later never replaces the newer
+// answer, even one that has lapsed.
+func TestLookup_SlowOlderAnswerIsNotKept(t *testing.T) {
+	for name, wait := range map[string]time.Duration{"live": 0, "lapsed": defaultCacheTTL} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Unix(1_800_000_000, 0)
+			var lookups atomic.Int32
+			arrived, release := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth/token" {
+					_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
+					return
+				}
+				if lookups.Add(1) == 1 {
+					close(arrived)
+					<-release
+					_, _ = fmt.Fprintf(w, `{"expires_at":%d}`, now.Unix()+3600)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound) // refunded meanwhile
+			}))
+			t.Cleanup(srv.Close)
+			c, err := New(Config{URL: srv.URL, ClientID: id, ClientSecret: secret})
+			require.NoError(t, err)
+			var offset atomic.Int64
+			c.now = func() time.Time { return now.Add(time.Duration(offset.Load())) }
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Lookup(t.Context(), buyer, creator)
+				done <- err
+			}()
+			<-arrived
+			_, err = c.Lookup(t.Context(), buyer, creator)
+			require.ErrorIs(t, err, ErrNoPurchase)
+			offset.Store(int64(wait))
+			_, _ = c.cached(buyer + "/" + creator)
+			close(release)
+			require.NoError(t, <-done)
+
+			_, err = c.Lookup(t.Context(), buyer, creator)
+			require.ErrorIs(t, err, ErrNoPurchase, "the older yes is not remembered")
 		})
 	}
 }
