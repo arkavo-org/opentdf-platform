@@ -1,6 +1,6 @@
 // Package auth — inbound bearer-token verification.
 //
-// The platform accepts CWT bearer tokens (RFC 8392, COSE_Sign1, ES256) issued
+// The platform accepts CWT bearer tokens (RFC 8392, COSE_Sign1, ES256 or ML-DSA-87) issued
 // by an IdP that publishes a COSE Key Set. The IdP advertises that key-set
 // URL in its OIDC Discovery document under the custom field
 // `cose_keys_uri`; we re-use the same OIDC issuer/JWKS infrastructure

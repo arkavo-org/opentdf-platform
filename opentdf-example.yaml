@@ -47,7 +47,7 @@ services:
   #     token_ttl: 1h
   #     # CWT subject-token support (RFC 8392). Opt-in. When enabled the RAR
   #     # endpoint accepts subject_token_type=urn:ietf:params:oauth:token-type:cwt
-  #     # and verifies COSE_Sign1 / ES256 signatures against the COSE Key Set
+  #     # and verifies COSE_Sign1 signatures (ES256 or ML-DSA-87) against the COSE Key Set
   #     # published by the IdP that mints the CWTs (e.g. authnz-rs at
   #     # /.well-known/cose-keys).
   #     cwt_verifier:
@@ -55,7 +55,8 @@ services:
   #       cose_keys_url: https://authnz.example/.well-known/cose-keys
   #       issuer: https://authnz.example
   #       audience: opentdf-platform
-  #       algorithm: ES256
+  #       # Accept only this algorithm (ES256 or ML-DSA-87); unset accepts both.
+  #       # algorithm: ML-DSA-87
   #       cache_ttl: 10m
 server:
   auth:

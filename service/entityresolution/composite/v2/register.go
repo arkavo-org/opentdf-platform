@@ -69,7 +69,6 @@ func Register(in config.ServiceConfig, log *logger.Logger) (*Service, error) {
 			COSEKeysURL: is.COSEKeysURL,
 			Issuer:      is.Issuer,
 			Audience:    is.Audience,
-			Algorithm:   "ES256",
 		}, log)
 		if vErr != nil {
 			return nil, fmt.Errorf("evidence.issuers (%s): %w", is.Issuer, vErr)
