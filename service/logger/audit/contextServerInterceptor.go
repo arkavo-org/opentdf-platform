@@ -42,9 +42,10 @@ func ContextServerInterceptor(logger *slog.Logger) connect.UnaryInterceptorFunc 
 				},
 				events: make([]pendingEvent, 0),
 			}
-			actorIDFromMetadata := headers[http.CanonicalHeaderKey(sdkAudit.ActorIDHeaderKey.String())]
-			if len(actorIDFromMetadata) > 0 {
-				tx.ActorID = actorIDFromMetadata[0]
+			// The actor is the one authentication, which runs first, verified;
+			// a caller's word for it is not read.
+			if authenticated, ok := ctx.Value(contextKey{}).(*auditTransaction); ok {
+				tx.ActorID = authenticated.ActorID
 			}
 			ctx = context.WithValue(ctx, contextKey{}, &tx)
 			// Outgoing SDK calls made while handling this request (the PDP's

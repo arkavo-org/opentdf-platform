@@ -496,13 +496,8 @@ func (a *Authentication) checkToken(ctx context.Context, authHeader []string, dp
 		return nil, nil, err
 	}
 
-	// Get actor ID (sub) from unverified token for audit and add to context
-	// Only set the actor ID if it is not already defined
-	existingActorID := audit.GetAuditDataFromContext(ctx).ActorID
-	if existingActorID == "" {
-		actorID := accessToken.Subject()
-		ctx = audit.ContextWithActorID(ctx, actorID)
-	}
+	// The audit actor is the verified token's subject.
+	ctx = audit.ContextWithActorID(ctx, accessToken.Subject())
 
 	// X-Actor-Token: carries a second token identifying the effective actor
 	// making the request on behalf of the bearer token's subject (e.g. an

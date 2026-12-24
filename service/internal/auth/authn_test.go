@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,10 +28,12 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwt"
 	"github.com/opentdf/platform/protocol/go/kas"
 	"github.com/opentdf/platform/protocol/go/kas/kasconnect"
+	sdkAudit "github.com/opentdf/platform/sdk/audit"
 	sdkauth "github.com/opentdf/platform/sdk/auth"
 	"github.com/opentdf/platform/sdk/httputil"
 	"github.com/opentdf/platform/service/internal/server/memhttp"
 	"github.com/opentdf/platform/service/logger"
+	"github.com/opentdf/platform/service/logger/audit"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,6 +43,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -815,6 +819,22 @@ func TestActorToken(t *testing.T) {
 		_, ctx, err := auth.checkToken(context.Background(), []string{"Bearer " + bearer}, receiverInfo{}, nil, []string{actorTok})
 		require.NoError(t, err)
 		assert.Equal(t, "https://arks.test", ctxAuth.GetActorSubjectFromContext(ctx))
+	})
+
+	t.Run("the audit actor is the bearer's subject, whatever the request's header says", func(t *testing.T) {
+		_, ctx, err := auth.checkToken(t.Context(), []string{"Bearer " + mint("user-1", nil)}, receiverInfo{}, nil, nil)
+		require.NoError(t, err)
+
+		var recorded string
+		next := func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+			recorded = audit.GetAuditDataFromContext(ctx).ActorID
+			return connect.NewResponse(&emptypb.Empty{}), nil
+		}
+		req := connect.NewRequest(&emptypb.Empty{})
+		req.Header().Set(sdkAudit.ActorIDHeaderKey.String(), "user-2")
+		_, err = audit.ContextServerInterceptor(slog.New(slog.DiscardHandler))(next)(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, "user-1", recorded)
 	})
 
 	t.Run("actor not listed in act claim is rejected", func(t *testing.T) {
