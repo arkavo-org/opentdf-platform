@@ -8,7 +8,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	sdkAudit "github.com/opentdf/platform/sdk/audit"
-	"github.com/opentdf/platform/service/internal/server/realip"
 )
 
 // ContextServerInterceptor allows audit events to track request state.
@@ -32,6 +31,8 @@ func ContextServerInterceptor(logger *slog.Logger) connect.UnaryInterceptorFunc 
 			} else {
 				requestID = uuid.New()
 			}
+			// The caller's address and user agent are deliberately not read, so
+			// no audit event or log line carries them.
 			tx := auditTransaction{
 				ContextData: ContextData{
 					RequestID: requestID,
@@ -41,24 +42,9 @@ func ContextServerInterceptor(logger *slog.Logger) connect.UnaryInterceptorFunc 
 				},
 				events: make([]pendingEvent, 0),
 			}
-			requestIPFromMetadata := headers[http.CanonicalHeaderKey(sdkAudit.RequestIPHeaderKey.String())]
-			if len(requestIPFromMetadata) > 0 {
-				tx.RequestIP = requestIPFromMetadata[0]
-			} else {
-				// FIXME AFAICT the RealIPUnaryInterceptor is not being used
-				// If we do use it, make sure it is added *before* this interceptor
-				ip := realip.FromContext(ctx)
-				if ip.String() != "" && ip.String() != "<nil>" {
-					tx.RequestIP = ip.String()
-				}
-			}
 			actorIDFromMetadata := headers[http.CanonicalHeaderKey(sdkAudit.ActorIDHeaderKey.String())]
 			if len(actorIDFromMetadata) > 0 {
 				tx.ActorID = actorIDFromMetadata[0]
-			}
-			userAgent := headers[http.CanonicalHeaderKey(sdkAudit.UserAgentHeaderKey.String())]
-			if len(userAgent) > 0 {
-				tx.UserAgent = userAgent[0]
 			}
 			ctx = context.WithValue(ctx, contextKey{}, &tx)
 			// Outgoing SDK calls made while handling this request (the PDP's

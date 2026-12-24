@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	sdkAudit "github.com/opentdf/platform/sdk/audit"
+	"github.com/opentdf/platform/service/internal/server/realip"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -69,4 +71,27 @@ func TestContextServerInterceptor_RequestIDRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, uuid.Nil, outer)
 	assert.Equal(t, outer, inner)
+}
+
+// Whatever a caller sends, neither its address nor its user agent reaches the
+// transaction, and so no audit event or log line.
+func TestContextServerInterceptor_KeepsNoAddressOrUserAgent(t *testing.T) {
+	req := connect.NewRequest(&emptypb.Empty{})
+	for _, header := range []string{
+		sdkAudit.RequestIPHeaderKey.String(), realip.XRealIP, realip.XForwardedFor, realip.TrueClientIP,
+	} {
+		req.Header().Set(header, "203.0.113.9")
+	}
+	req.Header().Set("User-Agent", "Arkavo/112")
+	ctx := context.WithValue(t.Context(), realip.ClientIP{}, net.ParseIP("203.0.113.9"))
+
+	var recorded ContextData
+	next := connect.UnaryFunc(func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+		recorded = GetAuditDataFromContext(ctx)
+		return connect.NewResponse(&emptypb.Empty{}), nil
+	})
+	_, err := quietInterceptor()(next)(ctx, req)
+	require.NoError(t, err)
+	assert.Empty(t, recorded.RequestIP)
+	assert.Empty(t, recorded.UserAgent)
 }
