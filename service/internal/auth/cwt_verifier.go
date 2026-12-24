@@ -40,6 +40,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -90,7 +91,9 @@ const (
 	// Limits on fetching the key set. An ML-DSA-87 entry is about 2.7 KB.
 	keySetFetchTimeout = 5 * time.Second
 	keySetFetchBackoff = time.Second
-	maxKeySetLen       = 16 << 10
+	// maxLoggedStackLen bounds the stack logged for a panic.
+	maxLoggedStackLen = 8 << 10
+	maxKeySetLen      = 16 << 10
 
 	// mldsaKidLen is an ML-DSA-87 key's kid length: a SHA-256 thumbprint.
 	mldsaKidLen = 32
@@ -361,12 +364,22 @@ func (v *CWTVerifier) keys(ctx context.Context) ([]coseVerificationKey, error) {
 	}
 }
 
-// refreshKeysRecovering is refreshKeys with a panic turned into an error: it
-// runs on its own goroutine, where a panic would end the process.
+// refreshKeysRecovering is refreshKeys with a panic turned into a failed fetch:
+// it runs on its own goroutine, where a panic would end the process. The panic
+// is logged here, once; the callers get an error that doesn't repeat it.
 func (v *CWTVerifier) refreshKeysRecovering(ctx context.Context) (_ []coseVerificationKey, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("panic while fetching the key set: %v", r)
+			err = errors.New("the key set fetch panicked")
+			v.mu.Lock()
+			v.failedAt, v.fetchErr = time.Now(), err
+			v.mu.Unlock()
+			if v.log != nil {
+				v.log.ErrorContext(ctx, "panic while fetching the COSE key set",
+					slog.String("panic", boundedText(fmt.Sprint(r), maxLoggedTextLen)),
+					slog.String("stack", boundedText(string(debug.Stack()), maxLoggedStackLen)),
+				)
+			}
 		}
 	}()
 	return v.refreshKeys(ctx)

@@ -11,11 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/opentdf/platform/service/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/veraison/go-cose"
@@ -1038,12 +1041,42 @@ func TestCWTVerifier_CallersShareAFetch(t *testing.T) {
 	})
 }
 
-// The fetch runs on its own goroutine, where a panic would end the process.
-func TestCWTVerifier_APanicInTheFetchIsAnError(t *testing.T) {
-	v := newFetchTestVerifier(t, func(*http.Request) (*http.Response, error) { panic("boom") })
-	priv, kid := newP256(t)
-	_, err := v.VerifyCWTClaims(t.Context(), signES256CWT(t, priv, kid, nil))
-	require.ErrorContains(t, err, "cannot fetch COSE Key Set")
+// The fetch runs on its own goroutine, where a panic would end the process. It
+// is a failed fetch like any other: callers share it until the backoff ends.
+func TestCWTVerifier_APanicInTheFetchIsAFailedFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var fetches atomic.Int32
+		v := newFetchTestVerifier(t, func(*http.Request) (*http.Response, error) {
+			fetches.Add(1)
+			panic("boom " + strings.Repeat("x", 100_000))
+		})
+		buf := &bytes.Buffer{}
+		v.log = &logger.Logger{Logger: slog.New(slog.NewJSONHandler(buf, nil))}
+		priv, kid := newP256(t)
+		token := signES256CWT(t, priv, kid, nil)
+		verify := func() {
+			_, err := v.VerifyCWTClaims(t.Context(), token)
+			require.ErrorContains(t, err, "cannot fetch COSE Key Set")
+			assert.NotContains(t, err.Error(), "boom", "the panic is logged where it happens, not by each caller")
+		}
+
+		verify() // within the backoff of the fetch at construction
+		assert.EqualValues(t, 1, fetches.Load())
+		assert.Empty(t, buf.String())
+
+		time.Sleep(keySetFetchBackoff)
+		verify()
+		verify()
+		assert.EqualValues(t, 2, fetches.Load())
+
+		var line map[string]any
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &line), "want one line")
+		assert.Equal(t, "ERROR", line["level"])
+		assert.Contains(t, line["panic"], "boom")
+		assert.Contains(t, line["stack"], "fetchKeySet")
+		assert.Less(t, buf.Len(), 16<<10)
+		assert.NotContains(t, buf.String(), token[:12])
+	})
 }
 
 // A registered claim is the one under its integer label; a text claim of the
