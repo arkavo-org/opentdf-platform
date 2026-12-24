@@ -297,6 +297,28 @@ func TestTakedowns_MalformedUUIDsSkipped(t *testing.T) {
 	assert.Contains(t, buf.String(), `"skipped":3`)
 }
 
+// An item read as covering more than its writer may have meant is an error in
+// the log on every load, and still refuses.
+func TestTakedowns_UnreadableScopeIsLoud(t *testing.T) {
+	log, buf := newBufferLogger()
+	bad, plain := uuid.NewString(), uuid.NewString()
+	it := item(bad)
+	it["scope"] = &types.AttributeValueMemberS{Value: "recording"}
+	it["policyBindings"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{&types.AttributeValueMemberS{Value: "!"}}}
+	page := &dynamodb.ScanOutput{Items: []map[string]types.AttributeValue{it, item(plain)}}
+	scan := &recordingScan{pages: []*dynamodb.ScanOutput{page, page}}
+	list := NewTakedownList(&dynamoTakedownStore{client: scan, table: "t"}, TakedownsConfig{Table: "t"}, log)
+	for range 2 {
+		require.NoError(t, list.Refresh(t.Context()))
+	}
+	require.Error(t, checkErr(list, bad))
+	require.Error(t, checkErr(list, plain))
+	assert.Equal(t, 2, strings.Count(buf.String(), takedownUnreadableMessage))
+	assert.Contains(t, buf.String(), `"level":"ERROR"`)
+	assert.Contains(t, buf.String(), bad)
+	assert.NotContains(t, buf.String(), plain)
+}
+
 func TestTakedowns_StartAndStop(t *testing.T) {
 	log, _ := newBufferLogger()
 	store := &fakeTakedownStore{ids: []string{uuid.New().String()}}
@@ -608,6 +630,7 @@ func TestDynamoTakedownStore_RecordingScope(t *testing.T) {
 			got := takedownFromItem(it)
 			assert.Equal(t, id, got.PolicyUUID)
 			assert.Equal(t, tc.recording, got.Recording)
+			assert.Equal(t, !tc.recording && name != "no scope" && name != "all", got.Unreadable)
 			assert.True(t, got.covers(good))
 			assert.Equal(t, !tc.recording, got.covers(bytes.Repeat([]byte{8}, 32)))
 		})

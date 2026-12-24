@@ -34,6 +34,9 @@ const (
 	errWordLicensedPlaybackOnly  = "licensed_playback_only"
 	takedownStaleMessage         = "takedown list stale"
 	takedownRefreshFailedMessage = "takedown list refresh failed"
+	takedownUnreadableMessage    = "takedowns with an unreadable scope or bindings cover the whole policy uuid"
+	// maxLoggedTakedowns bounds the uuids one log line names.
+	maxLoggedTakedowns = 10
 )
 
 // TakedownsConfig is services.kas.takedowns. An empty Table turns the check
@@ -94,6 +97,10 @@ type Takedown struct {
 	Recording  bool
 	// Bindings are raw HMAC bytes, as decodePolicyBinding returns them.
 	Bindings [][]byte
+	// Unreadable marks an item whose scope or bindings could not be read, so
+	// it covers the whole uuid though its writer may have meant less. It is
+	// logged as an error on every load.
+	Unreadable bool
 }
 
 // TakedownStore lists the active takedowns. A store returns the whole list or
@@ -183,6 +190,7 @@ func (t *TakedownList) Refresh(ctx context.Context) error {
 		return err
 	}
 	set := make(map[string]Takedown, len(items))
+	var unreadable []string
 	skipped := 0
 	example := ""
 	for _, td := range items {
@@ -193,7 +201,19 @@ func (t *TakedownList) Refresh(ctx context.Context) error {
 			skipped++
 			continue
 		}
+		if td.Unreadable {
+			unreadable = append(unreadable, td.PolicyUUID)
+		}
 		set[td.PolicyUUID] = td
+	}
+	if len(unreadable) > 0 {
+		// Covering more than was meant is the safe reading, but it takes other
+		// recordings down, so it must not pass unseen.
+		t.log.ErrorContext(
+			ctx, takedownUnreadableMessage,
+			slog.Int("count", len(unreadable)),
+			slog.Any("policy_uuids", unreadable[:min(len(unreadable), maxLoggedTakedowns)]),
+		)
 	}
 	if skipped > 0 {
 		t.log.WarnContext(

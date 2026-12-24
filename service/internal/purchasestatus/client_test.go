@@ -88,7 +88,18 @@ func TestLookup_YesIsCachedNeverPastExpiry(t *testing.T) {
 	until, err = c.Lookup(t.Context(), buyer, creator)
 	require.NoError(t, err)
 	assert.Equal(t, 2, f.lookups, "asked again at expires_at")
-	assert.Equal(t, now.Add(5*time.Second), until, "a long purchase is held for cache_ttl only")
+	assert.Equal(t, now.Add(7*time.Second), until, "a long purchase grants for cache_ttl plus the margin")
+
+	// Reused to the last moment of cache_ttl, the answer still has time to run.
+	now = now.Add(4999 * time.Millisecond)
+	until, err = c.Lookup(t.Context(), buyer, creator)
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.lookups, "cached")
+	assert.Greater(t, until.Sub(now), grantMargin)
+	now = now.Add(time.Millisecond)
+	_, err = c.Lookup(t.Context(), buyer, creator)
+	require.NoError(t, err)
+	assert.Equal(t, 3, f.lookups, "asked again after cache_ttl")
 }
 
 // A no is remembered for cache_ttl, so a non-buyer's reads don't each call
@@ -122,7 +133,7 @@ func TestLookup_CacheIsBounded(t *testing.T) {
 	f := &fakeIdentity{status: http.StatusNotFound}
 	c := newClient(t, f, &now)
 	for i := range maxCacheEntries {
-		c.store(fmt.Sprintf("b/%d", i), cached{until: now.Add(time.Minute), no: true}, now)
+		c.store(fmt.Sprintf("b/%d", i), cached{reuse: now.Add(time.Minute), no: true}, now)
 	}
 	for range 2 {
 		_, err := c.Lookup(t.Context(), buyer, creator)

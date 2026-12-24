@@ -166,8 +166,8 @@
         "route": "live-lookup",
         "source": "identity.arkavo.net GET /accounts/{buyer}/purchases/{creator} (buyers) and own-account rule (creator), optionally narrowed by constraints.publishing_status on publish",
         "refresh": "buyers: live lookup per decision with bounded positive/negative cache (<= 5s); creator publish: when constraints.publishing_status is enabled, suspension lookup cached <= 5s (not re-checked on already-sealed arkavo_evidence)",
-        "expiry": "purchase expires_at returned by identity (capped by cache_ttl <= 5s)",
-        "revocation_delay": "buyers: <= 5s (purchase_lookup cache_ttl, including sealed evidence via grant expiry); creator publish: <= 5s on fresh decisions when constraints.publishing_status is enabled (disabled by default in opentdf-patreon-prod.yaml; already-sealed arkavo_evidence lasts until evidence expiry)"
+        "expiry": "purchase expires_at returned by identity (capped by cache_ttl <= 5s, plus 2s)",
+        "revocation_delay": "buyers: <= 7s (purchase_lookup cache_ttl plus 2s, including sealed evidence via grant expiry); creator publish: <= 5s on fresh decisions when constraints.publishing_status is enabled (disabled by default in opentdf-patreon-prod.yaml; already-sealed arkavo_evidence lasts until evidence expiry)"
       },
       "values": [],
       "notes": "Persons only. With purchase_lookup unset, only the creator's own value is granted. publishing_status strips publish while arks reports the creator suspended. Never combine with campaign, creator, or official on one TDF."

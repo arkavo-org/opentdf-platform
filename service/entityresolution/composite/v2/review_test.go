@@ -92,6 +92,30 @@ func TestReview_OnlyTheVerifiedRole(t *testing.T) {
 	}
 }
 
+// The role opens nothing on an agent's or another issuer's token. On a
+// DeviceCheck token it does, since the token route resolves the person of one.
+func TestReview_AgentsAndOtherIssuers(t *testing.T) {
+	agent := moderatorClaims("moderator")
+	agent["arkavo_swarm"] = map[string]any{"swarm_id": "s"}
+	otherIssuer := moderatorClaims("moderator")
+	otherIssuer["iss"] = "https://identity.example"
+	device := moderatorClaims("moderator")
+	device["aud"] = []any{source.DeviceCheckAudience, platformAudience}
+	for name, tc := range map[string]struct {
+		claims map[string]any
+		want   bool
+	}{"agent": {agent, false}, "other issuer": {otherIssuer, false}, "device": {device, true}} {
+		t.Run(name, func(t *testing.T) {
+			lookup := &fakeReviews{open: map[string]string{reportedCreator: "r-1"}}
+			ev := reviewEvidence(t, lookup, tc.claims, reportedCreator, moderationReport)
+			for _, fqn := range []string{reportedCreator, moderationReport} {
+				_, ok := grantOf(ev, fqn)
+				assert.Equal(t, tc.want, ok, fqn)
+			}
+		})
+	}
+}
+
 // A role that a PEP states in a claims chain opens nothing, even from an
 // allowlisted caller and with a source built as pep_assertable.
 func TestReview_NeverAPEPsWord(t *testing.T) {

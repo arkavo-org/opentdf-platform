@@ -22,6 +22,7 @@ const (
 	// takedownScopeRecording is the one scope that narrows a takedown. Any
 	// other value, or none, covers everything under the uuid.
 	takedownScopeRecording = "recording"
+	takedownScopeAll       = "all"
 	takedownProjection     = takedownKeyAttr + ", #st, #sc, " + takedownBindingsAttr
 	takedownFilter         = "#st = :st"
 	takedownStateNameRef   = "#st"
@@ -78,15 +79,22 @@ func (s *dynamoTakedownStore) ScanActive(ctx context.Context) ([]Takedown, error
 
 // takedownFromItem reads one item. A recording takedown must list at least
 // one binding and every one must be base64 of 32 bytes; otherwise the item
-// covers the whole uuid, so a malformed item never releases what it names.
+// covers the whole uuid, so a malformed item never releases what it names, and is
+// marked Unreadable, as is one with an unknown scope. An item with no scope is
+// from before scopes and covers the uuid as meant.
 func takedownFromItem(item map[string]types.AttributeValue) Takedown {
 	id, ok := item[takedownKeyAttr].(*types.AttributeValueMemberS)
 	if !ok {
 		return Takedown{}
 	}
 	whole := Takedown{PolicyUUID: id.Value}
-	scope, ok := item[takedownScopeAttr].(*types.AttributeValueMemberS)
-	if !ok || scope.Value != takedownScopeRecording {
+	raw, scoped := item[takedownScopeAttr]
+	scope, isString := raw.(*types.AttributeValueMemberS)
+	if !scoped || (isString && scope.Value == takedownScopeAll) {
+		return whole
+	}
+	whole.Unreadable = true
+	if !isString || scope.Value != takedownScopeRecording {
 		return whole
 	}
 	list, ok := item[takedownBindingsAttr].(*types.AttributeValueMemberL)
