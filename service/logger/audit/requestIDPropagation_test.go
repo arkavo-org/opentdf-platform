@@ -95,3 +95,26 @@ func TestContextServerInterceptor_KeepsNoAddressOrUserAgent(t *testing.T) {
 	assert.Empty(t, recorded.RequestIP)
 	assert.Empty(t, recorded.UserAgent)
 }
+
+// The actor is the one authentication put in the context, never one the
+// caller names in a header.
+func TestContextServerInterceptor_ActorComesFromAuthenticationOnly(t *testing.T) {
+	for name, verified := range map[string]string{"authenticated": "verified-subject", "unauthenticated": ""} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			if verified != "" {
+				ctx = ContextWithActorID(ctx, verified)
+			}
+			req := connect.NewRequest(&emptypb.Empty{})
+			req.Header().Set(sdkAudit.ActorIDHeaderKey.String(), "someone-else")
+			var recorded string
+			next := connect.UnaryFunc(func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+				recorded = GetAuditDataFromContext(ctx).ActorID
+				return connect.NewResponse(&emptypb.Empty{}), nil
+			})
+			_, err := quietInterceptor()(next)(ctx, req)
+			require.NoError(t, err)
+			assert.Equal(t, verified, recorded)
+		})
+	}
+}
