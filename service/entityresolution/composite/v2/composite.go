@@ -22,6 +22,7 @@ import (
 	"github.com/opentdf/platform/service/internal/agentstatus"
 	"github.com/opentdf/platform/service/internal/auth"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
 	"github.com/opentdf/platform/service/logger"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
@@ -132,7 +133,7 @@ func (s *Service) CreateEntityChainsFromTokens(
 ) (*connect.Response[entityresolutionV2.CreateEntityChainsFromTokensResponse], error) {
 	ctx, span := s.Start(ctx, "CreateEntityChainsFromTokens")
 	defer span.End()
-	q := source.Query{Action: req.Msg.GetAction(), Resources: requestedFQNs(req.Msg.GetResources())}
+	q := source.Query{Action: req.Msg.GetAction(), Resources: requestedFQNs(req.Msg.GetResources()), Route: source.RouteToken}
 	chains := make([]*entity.EntityChain, 0, len(req.Msg.GetTokens()))
 	for _, tok := range req.Msg.GetTokens() {
 		subject, err := s.subjectEntity(s.resolveToken(ctx, tok.GetJwt(), q))
@@ -375,7 +376,8 @@ func (s *Service) verifyToken(ctx context.Context, raw string) (map[string]any, 
 	iss, _ := unverified["iss"].(string)
 	verifier := s.verifiers[iss]
 	if verifier == nil {
-		return nil, time.Time{}, fmt.Errorf("issuer %q is not configured", iss)
+		// Unverified text: bounded, since it is logged.
+		return nil, time.Time{}, fmt.Errorf("issuer %.128q is not configured", iss)
 	}
 	claims, err := verifier.VerifyCWTClaims(ctx, raw)
 	if err != nil {
@@ -451,6 +453,7 @@ func (s *Service) openSealed(ctx context.Context, id string, sealed any) evidenc
 	if isString {
 		ev, err := openEvidence(s.sealKeys, str, s.now())
 		if err == nil {
+			ev.verified = true
 			return ev
 		}
 		s.logSealRefusal(ctx, id, err)
@@ -670,7 +673,8 @@ func callerClientID(ctx context.Context, peps map[string]bool) (string, bool) {
 // under chaindevice.PropKey, which only the composite writes: properties
 // under that key are dropped (Validate refuses it as a properties_key, but
 // evidence sealed under an older config could carry it). Nothing else of the
-// entity counts.
+// entity counts. A subject whose token was verified is named under
+// chainsubject.PropKey, reserved the same way.
 func representation(id string, ev evidence, device *chaindevice.Device) (*entityresolutionV2.EntityRepresentation, error) {
 	rep := &entityresolutionV2.EntityRepresentation{OriginalId: id}
 	for _, g := range ev.Grants {
@@ -681,13 +685,18 @@ func representation(id string, ev evidence, device *chaindevice.Device) (*entity
 	}
 	props := make(map[string]any, len(ev.Props)+1)
 	for key, p := range ev.Props {
-		if key == chaindevice.PropKey || key == denyreason.PropKey {
+		if key == chaindevice.PropKey || key == denyreason.PropKey || key == chainsubject.PropKey {
 			continue
 		}
 		props[key] = p
 	}
 	if device != nil {
 		props[chaindevice.PropKey] = device.Props()
+	}
+	if ev.verified && ev.Sub != "" {
+		props[chainsubject.PropKey] = chainsubject.Subject{
+			ActorID: subjectEphemeralID(ev.Sub), Sub: ev.Sub, AccountID: ev.AccountID,
+		}.Props()
 	}
 	if ev.Notes != nil {
 		props[denyreason.PropKey] = ev.Notes.Props()

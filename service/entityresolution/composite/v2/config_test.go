@@ -12,6 +12,7 @@ import (
 	"github.com/opentdf/platform/service/entityresolution/source"
 	"github.com/opentdf/platform/service/internal/agentstatus"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
 	"github.com/opentdf/platform/service/pkg/config"
 	"github.com/stretchr/testify/assert"
@@ -208,7 +209,7 @@ func TestValidate_RefusesRemovedDeviceSettings(t *testing.T) {
 // may write the marker, so its key is reserved, as are the claims
 // tokens travel under.
 func TestValidate_ReservedPropertiesKeys(t *testing.T) {
-	for _, key := range []string{chaindevice.PropKey, chaindevice.TokenClaim, chaindevice.SubjectTokenClaim} {
+	for _, key := range []string{chaindevice.PropKey, chaindevice.TokenClaim, chaindevice.SubjectTokenClaim, chainsubject.PropKey} {
 		t.Run(key, func(t *testing.T) {
 			cfg := validConfig()
 			cfg.Sources[1].PropertiesKey = key

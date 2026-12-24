@@ -14,6 +14,7 @@ import (
 	"github.com/opentdf/platform/protocol/go/entityresolution"
 	ent "github.com/opentdf/platform/service/entity"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/pkg/config"
 	"github.com/opentdf/platform/service/pkg/serviceregistry"
@@ -96,6 +97,7 @@ func EntityResolution(_ context.Context,
 		delete(entityStruct.GetFields(), chaindevice.TokenClaim)
 		delete(entityStruct.GetFields(), chaindevice.SubjectTokenClaim)
 		delete(entityStruct.GetFields(), denyreason.PropKey)
+		delete(entityStruct.GetFields(), chainsubject.PropKey)
 		// make sure the id field is populated
 		originialID := ident.GetId()
 		if originialID == "" {

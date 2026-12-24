@@ -21,6 +21,7 @@ import (
 	ent "github.com/opentdf/platform/service/entity"
 	"github.com/opentdf/platform/service/internal/access/v2/obligations"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/logger/audit"
 )
@@ -210,7 +211,7 @@ func (p *JustInTimePDP) GetDecision(
 
 		p.auditDecision(
 			ctx,
-			regResValueFQN,
+			&entityresolutionV2.EntityRepresentation{OriginalId: regResValueFQN},
 			action,
 			entitledWithAnyObligationsSatisfied,
 			entitlements,
@@ -261,7 +262,7 @@ func (p *JustInTimePDP) GetDecision(
 		entityAllPermitted := entityRepresentationDecision.AllPermitted && allObligationsSatisfied
 		p.auditDecision(
 			ctx,
-			entityRep.GetOriginalId(),
+			entityRep,
 			action,
 			entityAllPermitted,
 			entitlements,
@@ -551,9 +552,14 @@ func narrowEntityEntitlements(
 // auditDecision logs a GetDecisionV2 audit event with obligation information.
 // The auditResourceDecisions parameter should contain the full obligation context including
 // for non-entitled resources, which is intentionally excluded from the actual response.
+//
+// The actor is the person rep's token named, when the resolver verified one
+// (see chainsubject). Otherwise it is rep's ID, which in a chain is the
+// caller's word, and the event says the subject is not verified. The event
+// always carries that ID and the caller.
 func (p *JustInTimePDP) auditDecision(
 	ctx context.Context,
-	entityID string,
+	rep *entityresolutionV2.EntityRepresentation,
 	action *policy.Action,
 	allPermitted bool,
 	entitlements map[string][]*policy.Action,
@@ -567,8 +573,17 @@ func (p *JustInTimePDP) auditDecision(
 		auditDecision = audit.GetDecisionResultPermit
 	}
 
+	actorID := rep.GetOriginalId()
+	subject, verified := chainsubject.FromRepresentation(rep)
+	if verified {
+		actorID = subject.ActorID
+	}
+
 	p.logger.Audit.GetDecisionV2(ctx, audit.GetDecisionV2EventParams{
-		EntityID:                       entityID,
+		EntityID:                       actorID,
+		RequestEntityID:                rep.GetOriginalId(),
+		SubjectVerified:                verified,
+		AccountID:                      subject.AccountID,
 		ActionName:                     action.GetName(),
 		Decision:                       auditDecision,
 		Entitlements:                   entitlements,

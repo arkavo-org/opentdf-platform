@@ -5,6 +5,7 @@ import (
 
 	"github.com/opentdf/platform/service/entityresolution/multi-strategy/types"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -21,6 +22,7 @@ func TestRepresentationData_DropsDeviceMarker(t *testing.T) {
 			chaindevice.PropKey:           forged.Props(),
 			chaindevice.TokenClaim:        "a-device-token",
 			chaindevice.SubjectTokenClaim: "a-token",
+			chainsubject.PropKey:          chainsubject.Subject{ActorID: "victim", Sub: "victim"}.Props(),
 		},
 		Metadata: map[string]any{"provider_type": "claims"},
 	}

@@ -49,6 +49,10 @@ type evidence struct {
 	// Notes explain a deny for a person (opentdf-platform#78); they never
 	// grant. Absent in evidence sealed before them: no reason is given.
 	Notes *denyreason.Notes `json:"notes,omitempty"`
+	// verified is whether Sub and AccountID come from a token this resolver
+	// verified: one in the chain, or one behind a seal that opened. A PEP's
+	// claims fill Sub too, unverified. Never sealed.
+	verified bool
 }
 
 // sealedDevice is what a verified device token said its device is (see

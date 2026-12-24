@@ -14,9 +14,11 @@ import (
 // chaindevice.SubjectTokenClaim: the token of the person the chain is about,
 // as the person presented it to the PEP. It is verified with its issuer's
 // verifier and resolved as on the token route, whoever the caller, since its
-// signature is what is trusted. Anything but a verified person's token gives
+// signature is what is trusted. id is the caller's word, so the person is
+// logged, and named to the PDP's audit, by the token. Anything but a verified person's token gives
 // evidence with no grants and no identity, so no device binds to it either.
 func (s *Service) subjectTokenEntity(ctx context.Context, id string, token any, q source.Query) evidence {
+	q.Route = source.RouteChain
 	ev, err := s.resolvePersonToken(ctx, token, q)
 	if err != nil {
 		// Never log the token itself.
@@ -27,6 +29,15 @@ func (s *Service) subjectTokenEntity(ctx context.Context, id string, token any, 
 		)
 		return evidence{}
 	}
+	ev.verified = true
+	clientID, _ := callerClientID(ctx, s.peps)
+	s.logger.InfoContext(
+		ctx, "composite: resolved the person of a subject token",
+		slog.String("entity_id", id),
+		slog.String("sub", ev.Sub),
+		slog.String("account_id", ev.AccountID),
+		slog.String("client_id", clientID),
+	)
 	return ev
 }
 

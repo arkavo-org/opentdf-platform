@@ -20,6 +20,7 @@ import (
 	"github.com/opentdf/platform/service/entityresolution/source"
 	"github.com/opentdf/platform/service/internal/agentstatus"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
 	"github.com/opentdf/platform/service/internal/purchasestatus"
 	"github.com/opentdf/platform/service/pkg/config"
@@ -310,6 +311,9 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 		if key := sc.PropertiesKey; key != "" {
 			if key == chaindevice.PropKey || key == chaindevice.TokenClaim || key == chaindevice.SubjectTokenClaim {
 				return fmt.Errorf("source %q: properties_key %q is reserved for chain tokens and devices", sc.ID, key)
+			}
+			if key == chainsubject.PropKey {
+				return fmt.Errorf("source %q: properties_key %q is reserved for the verified subject", sc.ID, key)
 			}
 			if key == denyreason.PropKey {
 				return fmt.Errorf("source %q: properties_key %q is reserved for deny reasons", sc.ID, key)
