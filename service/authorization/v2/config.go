@@ -7,10 +7,11 @@ import (
 	"time"
 )
 
-// algorithmES256 is the only COSE signing algorithm the CWT verifier supports
-// today; authnz-rs and other CWT issuers in the OpenTDF ecosystem use ES256
-// (P-256 ECDSA).
-const algorithmES256 = "ES256"
+// The COSE signing algorithms the CWT verifier supports.
+const (
+	algorithmES256   = "ES256"
+	algorithmMLDSA87 = "ML-DSA-87"
+)
 
 // defaultCWTCacheTTL is the fallback duration used when the operator-supplied
 // rar.cwt_verifier.cache_ttl is missing or unparseable.
@@ -69,9 +70,10 @@ type CWTVerifierConfig struct {
 	COSEKeysURL string `mapstructure:"cose_keys_url" json:"cose_keys_url"`
 	Issuer      string `mapstructure:"issuer" json:"issuer"`
 	Audience    string `mapstructure:"audience" json:"audience"`
-	// Algorithm is the COSE algorithm label of the IdP's signing key.
-	// Today only ES256 is supported (the algorithm authnz-rs uses).
-	Algorithm string `mapstructure:"algorithm" json:"algorithm" default:"ES256"`
+	// Algorithm, when set, is the only signing algorithm accepted: "ES256"
+	// or "ML-DSA-87". Empty accepts both, each token under its key's own
+	// algorithm.
+	Algorithm string `mapstructure:"algorithm" json:"algorithm"`
 	// CacheTTL is how long the verifier caches the fetched COSE Key Set
 	// before refreshing. Tune to match the IdP's Cache-Control.
 	CacheTTL string `mapstructure:"cache_ttl" json:"cache_ttl" default:"10m"`
@@ -117,11 +119,10 @@ func validateCWTVerifier(c *CWTVerifierConfig) error {
 	if c.Audience == "" {
 		return errors.New("rar.cwt_verifier.enabled is true but audience is empty")
 	}
-	if c.Algorithm == "" {
-		c.Algorithm = algorithmES256
-	}
-	if c.Algorithm != algorithmES256 {
-		return fmt.Errorf("rar.cwt_verifier.algorithm %q not supported (only ES256 today)", c.Algorithm)
+	switch c.Algorithm {
+	case "", algorithmES256, algorithmMLDSA87:
+	default:
+		return fmt.Errorf("rar.cwt_verifier.algorithm %q not supported (ES256 or ML-DSA-87)", c.Algorithm)
 	}
 	if c.CacheTTL == "" {
 		c.CacheTTL = "10m"

@@ -2,7 +2,7 @@
 // endpoint at /v2/authorization/token.
 //
 // The verifier accepts base64url-encoded RFC 8392 CWTs (COSE_Sign1 over CBOR,
-// ES256 today) issued by an IdP that publishes its signing keys at a
+// ES256 or ML-DSA-87) issued by an IdP that publishes its signing keys at a
 // /.well-known/cose-keys endpoint (RFC 9052 COSE Key Set in CBOR). It
 // verifies the signature, validates the standard claims (iss / aud / exp /
 // nbf), and returns:
@@ -19,20 +19,21 @@
 //     unsigned representation is a safe and cheap bridge. The RAR endpoint
 //     has already enforced trust on the CWT signature.
 //
-// Refresh and caching of the COSE Key Set is bounded by CacheTTL.
+// Refresh and caching of the COSE Key Set is bounded by CacheTTL: a key the
+// IdP stops listing stops verifying within it.
 package auth
 
 import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"strconv"
 	"sync"
@@ -57,22 +58,31 @@ const (
 	cwtLabelCti = 7
 	cwtLabelCnf = 8
 
-	// COSE Key Set labels (RFC 9052 §7) for EC2 keys.
+	// COSE Key Set labels: RFC 9052 §7 for EC2 keys, RFC 9964 for AKP keys.
 	coseKeyLabelKty = 1
 	coseKeyLabelKid = 2
 	coseKeyLabelAlg = 3
 	coseKeyLabelCrv = -1
 	coseKeyLabelX   = -2
 	coseKeyLabelY   = -3
+	coseKeyLabelPub = -1
 	coseKtyEC2      = 2
+	coseKtyAKP      = 7
 	coseCrvP256     = 1
 
 	// CWT CBOR tag (RFC 8392 §6) is encoded as the 2-byte prefix 0xd8, 0x3d.
 	cwtCBORTagHeaderLen = 2
 
-	// algorithmES256 is the only COSE algorithm the verifier supports today.
+	// loggedKidLen is how many bytes of a kid the refresh log shows.
+	loggedKidLen = 8
+
+	// The algorithms the verifier supports, by their COSE names.
 	algorithmES256     = "ES256"
+	algorithmMLDSA87   = "ML-DSA-87"
 	defaultCWTCacheTTL = 10 * time.Minute
+
+	// coseAlgorithmMLDSA87 is ML-DSA-87 (RFC 9964), which go-cose doesn't name.
+	coseAlgorithmMLDSA87 = cose.Algorithm(-50)
 )
 
 // CWTSubjectTokenVerifier verifies a CWT subject token presented to the RAR
@@ -90,8 +100,10 @@ type CWTVerifierConfig struct {
 	COSEKeysURL string
 	Issuer      string
 	Audience    string
-	Algorithm   string        // currently only "ES256"
-	CacheTTL    time.Duration // how long to cache the fetched key set
+	// Algorithm, when set, is the only one accepted: "ES256" or "ML-DSA-87".
+	// Empty accepts both, each token under its key's own algorithm.
+	Algorithm string
+	CacheTTL  time.Duration // how long to cache the fetched key set
 	// HTTPClient is overridable for tests. Defaults to http.DefaultClient.
 	HTTPClient *http.Client
 }
@@ -103,7 +115,7 @@ type CWTVerifier struct {
 
 	mu        sync.RWMutex
 	cachedAt  time.Time
-	cachedSet []coseEC2Key
+	cachedSet []coseVerificationKey
 }
 
 // NewCWTVerifier constructs a verifier from config. Performs an eager fetch
@@ -120,11 +132,10 @@ func NewCWTVerifier(ctx context.Context, cfg CWTVerifierConfig, log *logger.Logg
 	if cfg.Audience == "" {
 		return nil, errors.New("cwt verifier: audience is required")
 	}
-	if cfg.Algorithm == "" {
-		cfg.Algorithm = algorithmES256
-	}
-	if cfg.Algorithm != algorithmES256 {
-		return nil, fmt.Errorf("cwt verifier: unsupported algorithm %q (only ES256 today)", cfg.Algorithm)
+	switch cfg.Algorithm {
+	case "", algorithmES256, algorithmMLDSA87:
+	default:
+		return nil, fmt.Errorf("cwt verifier: unsupported algorithm %q (ES256 or ML-DSA-87)", cfg.Algorithm)
 	}
 	if cfg.CacheTTL <= 0 {
 		cfg.CacheTTL = defaultCWTCacheTTL
@@ -212,6 +223,11 @@ func (v *CWTVerifier) VerifyCWTClaims(ctx context.Context, token string) (map[st
 	if typedProtected || typedUnprotected {
 		return nil, errors.New("cwt: token carries a content type; typed tokens are not accepted")
 	}
+	// RFC 9052 §3.1: a message marking a header critical is refused by a
+	// verifier that doesn't process it. This one processes none.
+	if _, ok := msg.Headers.Protected[cose.HeaderLabelCritical]; ok {
+		return nil, errors.New("cwt: critical headers are not supported")
+	}
 
 	keys, err := v.keys(ctx)
 	if err != nil {
@@ -229,15 +245,16 @@ func (v *CWTVerifier) VerifyCWTClaims(ctx context.Context, token string) (map[st
 		if len(kid) > 0 && !bytesEqual(k.kid, kid) {
 			continue
 		}
-		ecdsaKey, err := k.toECDSA()
-		if err != nil {
+		if v.cfg.Algorithm != "" && k.name != v.cfg.Algorithm {
 			continue
 		}
-		coseVerifier, err := cose.NewVerifier(cose.AlgorithmES256, ecdsaKey)
-		if err != nil {
+		// An ML-DSA-87 token names its key in the protected header and has
+		// nothing in the unprotected one.
+		if k.name == algorithmMLDSA87 && (len(kid) == 0 || len(msg.Headers.Unprotected) > 0) {
 			continue
 		}
-		if err := msg.Verify(nil, coseVerifier); err == nil {
+		// Verify also refuses a token whose protected alg isn't the key's.
+		if err := msg.Verify(nil, k.verifier); err == nil {
 			verifierFound = true
 			break
 		}
@@ -297,7 +314,7 @@ func (v *CWTVerifier) validateStandardClaims(c map[string]any) error {
 
 // keys returns the currently cached COSE Key Set, refreshing it from
 // cose_keys_url if the cache is stale or empty.
-func (v *CWTVerifier) keys(ctx context.Context) ([]coseEC2Key, error) {
+func (v *CWTVerifier) keys(ctx context.Context) ([]coseVerificationKey, error) {
 	v.mu.RLock()
 	if len(v.cachedSet) > 0 && time.Since(v.cachedAt) < v.cfg.CacheTTL {
 		defer v.mu.RUnlock()
@@ -335,6 +352,16 @@ func (v *CWTVerifier) keys(ctx context.Context) ([]coseEC2Key, error) {
 	}
 	v.cachedSet = set
 	v.cachedAt = time.Now()
+	if v.log != nil {
+		names := make([]string, 0, len(set))
+		for _, k := range set {
+			names = append(names, fmt.Sprintf("%s kid %x", k.name, k.kid[:min(len(k.kid), loggedKidLen)]))
+		}
+		v.log.InfoContext(ctx, "COSE key set refreshed",
+			slog.String("url", v.cfg.COSEKeysURL),
+			slog.Any("keys", names),
+		)
+	}
 	return set, nil
 }
 
@@ -559,69 +586,103 @@ func claimsToJWTToken(claims map[string]any) (jwt.Token, error) {
 
 // --- COSE Key Set decoding ---------------------------------------------------
 
-// coseEC2Key is the subset of an RFC 9052 COSE_Key (EC2) we use. The
-// platform only needs the public coordinates to build an *ecdsa.PublicKey.
-type coseEC2Key struct {
-	kid []byte
-	x   *big.Int
-	y   *big.Int
-	crv elliptic.Curve
+// coseVerificationKey is one usable entry of the key set. The key decides the
+// algorithm its tokens are checked under.
+type coseVerificationKey struct {
+	kid      []byte
+	name     string // the algorithm's COSE name
+	verifier cose.Verifier
 }
 
-func (k coseEC2Key) toECDSA() (*ecdsa.PublicKey, error) {
-	if k.x == nil || k.y == nil || k.crv == nil {
-		return nil, errors.New("incomplete EC2 key")
+// mldsa87Verifier is a cose.Verifier for ML-DSA-87: the pure form with an
+// empty context (RFC 9964).
+type mldsa87Verifier struct {
+	key *mldsa.PublicKey
+}
+
+func (mldsa87Verifier) Algorithm() cose.Algorithm { return coseAlgorithmMLDSA87 }
+
+func (m mldsa87Verifier) Verify(content, signature []byte) error {
+	if err := mldsa.Verify(m.key, content, signature, nil); err != nil {
+		return cose.ErrVerification
 	}
-	return &ecdsa.PublicKey{Curve: k.crv, X: k.x, Y: k.y}, nil
+	return nil
 }
 
 // decodeCOSEKeySet parses a COSE Key Set per RFC 9052 §7 — a CBOR array of
-// COSE_Keys. Only EC2 (kty=2) keys on P-256 are returned today; other key
-// types are silently skipped.
-func decodeCOSEKeySet(payload []byte) ([]coseEC2Key, error) {
+// COSE_Keys. EC2 P-256 (ES256) and AKP ML-DSA-87 keys are returned; any other
+// or malformed entry is skipped.
+func decodeCOSEKeySet(payload []byte) ([]coseVerificationKey, error) {
 	var raw []map[int64]any
 	if err := cbor.Unmarshal(payload, &raw); err != nil {
 		return nil, fmt.Errorf("cbor decode COSE Key Set: %w", err)
 	}
-	out := make([]coseEC2Key, 0, len(raw))
+	out := make([]coseVerificationKey, 0, len(raw))
 	for _, m := range raw {
-		key, ok := parseCOSEEC2Key(m)
-		if !ok {
-			continue
+		var key coseVerificationKey
+		var ok bool
+		switch kty, _ := claimInt64(m[coseKeyLabelKty]); kty {
+		case coseKtyEC2:
+			key, ok = parseCOSEEC2Key(m)
+		case coseKtyAKP:
+			key, ok = parseCOSEAKPKey(m)
 		}
-		out = append(out, key)
+		if ok {
+			out = append(out, key)
+		}
 	}
 	if len(out) == 0 {
-		return nil, errors.New("COSE Key Set contains no usable EC2 P-256 keys")
+		return nil, errors.New("COSE Key Set contains no usable ES256 or ML-DSA-87 keys")
 	}
 	return out, nil
 }
 
-func parseCOSEEC2Key(m map[int64]any) (coseEC2Key, bool) {
-	kty, _ := claimInt64(m[coseKeyLabelKty])
-	if kty != coseKtyEC2 {
-		return coseEC2Key{}, false
+// parseCOSEEC2Key reads an EC2 P-256 key. Its alg may be absent.
+func parseCOSEEC2Key(m map[int64]any) (coseVerificationKey, bool) {
+	if v, present := m[coseKeyLabelAlg]; present {
+		if alg, ok := claimInt64(v); !ok || alg != int64(cose.AlgorithmES256) {
+			return coseVerificationKey{}, false
+		}
 	}
-	crvLabel, _ := claimInt64(m[coseKeyLabelCrv])
-	var curve elliptic.Curve
-	switch crvLabel {
-	case coseCrvP256:
-		curve = elliptic.P256()
-	default:
-		return coseEC2Key{}, false
+	if crv, _ := claimInt64(m[coseKeyLabelCrv]); crv != coseCrvP256 {
+		return coseVerificationKey{}, false
 	}
-	xBytes, _ := m[coseKeyLabelX].([]byte)
-	yBytes, _ := m[coseKeyLabelY].([]byte)
-	if len(xBytes) == 0 || len(yBytes) == 0 {
-		return coseEC2Key{}, false
+	x, _ := m[coseKeyLabelX].([]byte)
+	y, _ := m[coseKeyLabelY].([]byte)
+	if len(x) != p256CoordinateLen || len(y) != p256CoordinateLen {
+		return coseVerificationKey{}, false
+	}
+	const uncompressed = 0x04
+	point := append(append([]byte{uncompressed}, x...), y...)
+	// Refuses a point off the curve.
+	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil {
+		return coseVerificationKey{}, false
+	}
+	verifier, err := cose.NewVerifier(cose.AlgorithmES256, public)
+	if err != nil {
+		return coseVerificationKey{}, false
 	}
 	kid, _ := m[coseKeyLabelKid].([]byte)
-	return coseEC2Key{
-		kid: kid,
-		x:   new(big.Int).SetBytes(xBytes),
-		y:   new(big.Int).SetBytes(yBytes),
-		crv: curve,
-	}, true
+	return coseVerificationKey{kid: kid, name: algorithmES256, verifier: verifier}, true
+}
+
+// parseCOSEAKPKey reads an ML-DSA-87 key: exactly kty, kid, alg and pub, so
+// an entry carrying a private key is never used.
+func parseCOSEAKPKey(m map[int64]any) (coseVerificationKey, bool) {
+	const members = 4
+	alg, _ := claimInt64(m[coseKeyLabelAlg])
+	kid, _ := m[coseKeyLabelKid].([]byte)
+	pub, _ := m[coseKeyLabelPub].([]byte)
+	if len(m) != members || alg != int64(coseAlgorithmMLDSA87) || len(kid) == 0 {
+		return coseVerificationKey{}, false
+	}
+	// Refuses any length but ML-DSA-87's 2,592 bytes.
+	key, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pub)
+	if err != nil {
+		return coseVerificationKey{}, false
+	}
+	return coseVerificationKey{kid: kid, name: algorithmMLDSA87, verifier: mldsa87Verifier{key: key}}, true
 }
 
 // --- small helpers -----------------------------------------------------------
