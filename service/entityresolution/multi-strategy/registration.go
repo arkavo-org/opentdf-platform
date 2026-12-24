@@ -433,6 +433,7 @@ func RepresentationData(result *types.EntityResult) map[string]interface{} {
 	}
 	delete(resultData, chaindevice.PropKey)
 	delete(resultData, chaindevice.TokenClaim)
+	delete(resultData, chaindevice.SubjectTokenClaim)
 	delete(resultData, denyreason.PropKey)
 
 	// Add metadata with "metadata_" prefix

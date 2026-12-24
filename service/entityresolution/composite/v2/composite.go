@@ -156,6 +156,11 @@ func (s *Service) CreateEntityChainsFromTokens(
 //     with no grants, which denies every decision while the person's
 //     entitlements still list its grants, so such a request is refused
 //     before anything is resolved.
+//   - A claims entity carrying arkavo_subject_token is the person the token
+//     names, judged by the token's signature alone, whoever the caller (see
+//     subjectTokenEntity). A token that is not a verified person's grants
+//     nothing, and the claims beside it are never read. In an environment
+//     entity, which the PDP does not decide, the request is refused.
 //   - Any other claims entity is a PEP's assertion. It counts only from a
 //     client ID on claims_chain_peps, and only pep_assertable sources read
 //     it.
@@ -182,7 +187,16 @@ func (s *Service) ResolveEntities(
 		)
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("composite: entity ID %q is used by two entities", dup))
 	}
-	if id, category := misplacedDeviceToken(req.Msg.GetEntities(), ids); id != "" {
+	if id, category := misplacedToken(req.Msg.GetEntities(), ids, chaindevice.SubjectTokenClaim, true); id != "" {
+		s.logger.WarnContext(
+			ctx, "composite: a subject token in an environment entity; the request is refused",
+			slog.String("entity_id", id),
+			slog.String("category", category.String()),
+		)
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("composite: entity %q carries %s but is an environment entity", id, chaindevice.SubjectTokenClaim))
+	}
+	if id, category := misplacedToken(req.Msg.GetEntities(), ids, chaindevice.TokenClaim, false); id != "" {
 		s.logger.WarnContext(
 			ctx, "composite: a device token in an entity that is not an environment entity; the request is refused",
 			slog.String("entity_id", id),
@@ -256,20 +270,20 @@ func entityIDs(entities []*entity.Entity) ([]string, string) {
 	return ids, ""
 }
 
-// misplacedDeviceToken returns the ID, as entityIDs names it, and the
-// category of the first entity that carries chaindevice.TokenClaim in its
-// claims but is not an environment entity, whatever else it carries, or "".
-// Claims that do not unpack are left to resolveEntity to refuse.
-func misplacedDeviceToken(entities []*entity.Entity, ids []string) (string, entity.Entity_Category) {
+// misplacedToken returns the ID, as entityIDs names it, and the category of
+// the first entity that carries claim in its claims, whatever else it carries,
+// and is an environment entity (inEnvironment) or is not one (otherwise), or
+// "". Claims that do not unpack are left to resolveEntity to refuse.
+func misplacedToken(entities []*entity.Entity, ids []string, claim string, inEnvironment bool) (string, entity.Entity_Category) {
 	for i, e := range entities {
-		if e.GetCategory() == entity.Entity_CATEGORY_ENVIRONMENT || e.GetClaims() == nil {
+		if (e.GetCategory() == entity.Entity_CATEGORY_ENVIRONMENT) != inEnvironment || e.GetClaims() == nil {
 			continue
 		}
 		var st structpb.Struct
 		if err := e.GetClaims().UnmarshalTo(&st); err != nil {
 			continue
 		}
-		if _, carried := st.GetFields()[chaindevice.TokenClaim]; carried {
+		if _, carried := st.GetFields()[claim]; carried {
 			return ids[i], e.GetCategory()
 		}
 	}
@@ -405,6 +419,9 @@ func (s *Service) resolveEntity(ctx context.Context, id string, e *entity.Entity
 	if token, carried := claims[chaindevice.TokenClaim]; carried {
 		ev, device := s.deviceTokenEntity(ctx, id, token)
 		return ev, device, nil
+	}
+	if token, carried := claims[chaindevice.SubjectTokenClaim]; carried {
+		return s.subjectTokenEntity(ctx, id, token, q), nil, nil
 	}
 	clientID, allowlisted := callerClientID(ctx, s.peps)
 	if !allowlisted {

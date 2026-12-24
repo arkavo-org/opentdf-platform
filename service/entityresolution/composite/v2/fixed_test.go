@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/opentdf/platform/service/entityresolution/source"
+	"github.com/opentdf/platform/service/internal/chaindevice"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -48,7 +49,8 @@ func accountClaims(account string, entitlements ...any) map[string]any {
 }
 
 // both asks the KAS route (the person's token) and the catalog route (the
-// node's claims chain) and requires that they agree.
+// node's claims chain, and the person's token inside a chain) and requires
+// that they all agree.
 func both(t *testing.T, action string, claims map[string]any, fqns ...string) bool {
 	t.Helper()
 	svc := newTestService(t, pepConfig(), verifiersFor(&fakeVerifier{}),
@@ -63,6 +65,9 @@ func both(t *testing.T, action string, claims map[string]any, fqns ...string) bo
 	}
 	viaChain := permittedTo(t, pdp, testPEP, action, chainIdentifier(claimsEntity(t, "e0", chain)), fqns...)
 	require.Equal(t, viaToken, viaChain, "the KAS and catalog routes must agree")
+	viaChainToken := permittedTo(t, pdp, "not-a-pep", action,
+		chainIdentifier(claimsEntity(t, "e0", map[string]any{chaindevice.SubjectTokenClaim: signCWT(t, claims)})), fqns...)
+	require.Equal(t, viaToken, viaChainToken, "a token decides alike alone and in a chain")
 	return viaToken
 }
 

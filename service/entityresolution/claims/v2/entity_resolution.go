@@ -94,6 +94,7 @@ func EntityResolution(_ context.Context,
 		// copy of one, or of a device token, never reaches the PDP.
 		delete(entityStruct.GetFields(), chaindevice.PropKey)
 		delete(entityStruct.GetFields(), chaindevice.TokenClaim)
+		delete(entityStruct.GetFields(), chaindevice.SubjectTokenClaim)
 		delete(entityStruct.GetFields(), denyreason.PropKey)
 		// make sure the id field is populated
 		originialID := ident.GetEphemeralId()

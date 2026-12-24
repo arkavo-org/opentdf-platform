@@ -305,11 +305,11 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 		// Properties are not bounded by a capability, so a second source under
 		// a key would replace the first's and drive its subject mappings.
 		// They land at the top level of a representation, where the PDP reads
-		// the composite's device marker, so its key is reserved, as is the
-		// device token's claim.
+		// the composite's device marker, so its key is reserved, as are the
+		// device token's and the subject token's claims.
 		if key := sc.PropertiesKey; key != "" {
-			if key == chaindevice.PropKey || key == chaindevice.TokenClaim {
-				return fmt.Errorf("source %q: properties_key %q is reserved for chain devices", sc.ID, key)
+			if key == chaindevice.PropKey || key == chaindevice.TokenClaim || key == chaindevice.SubjectTokenClaim {
+				return fmt.Errorf("source %q: properties_key %q is reserved for chain tokens and devices", sc.ID, key)
 			}
 			if key == denyreason.PropKey {
 				return fmt.Errorf("source %q: properties_key %q is reserved for deny reasons", sc.ID, key)

@@ -125,9 +125,10 @@ func Test_JWTToEntityChainClaims(t *testing.T) {
 // marker's key, and the device token's.
 func Test_ClaimsResolveEntity_DropsDeviceMarker(t *testing.T) {
 	structClaims, err := structpb.NewStruct(map[string]any{
-		"sub":                  "forger",
-		chaindevice.PropKey:    map[string]any{"kind": "device", "class": "attested", "verified": true, "bound": true},
-		chaindevice.TokenClaim: "a-device-token",
+		"sub":                         "forger",
+		chaindevice.PropKey:           map[string]any{"kind": "device", "class": "attested", "verified": true, "bound": true},
+		chaindevice.TokenClaim:        "a-device-token",
+		chaindevice.SubjectTokenClaim: "a-token",
 	})
 	require.NoError(t, err)
 	anyClaims, err := anypb.New(structClaims)
@@ -145,5 +146,6 @@ func Test_ClaimsResolveEntity_DropsDeviceMarker(t *testing.T) {
 	props := reps[0].GetAdditionalProps()[0].AsMap()
 	assert.NotContains(t, props, chaindevice.PropKey)
 	assert.NotContains(t, props, chaindevice.TokenClaim)
+	assert.NotContains(t, props, chaindevice.SubjectTokenClaim)
 	assert.Equal(t, "forger", props["sub"], "the other claims stay")
 }

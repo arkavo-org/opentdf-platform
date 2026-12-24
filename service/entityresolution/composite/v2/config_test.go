@@ -205,10 +205,10 @@ func TestValidate_RefusesRemovedDeviceSettings(t *testing.T) {
 
 // A source's properties land at the top level of a representation, under
 // its properties_key, where the PDP reads a device marker. Only the composite
-// may write the marker, so its key is reserved, as is the device token's
-// claim.
+// may write the marker, so its key is reserved, as are the claims
+// tokens travel under.
 func TestValidate_ReservedPropertiesKeys(t *testing.T) {
-	for _, key := range []string{chaindevice.PropKey, chaindevice.TokenClaim} {
+	for _, key := range []string{chaindevice.PropKey, chaindevice.TokenClaim, chaindevice.SubjectTokenClaim} {
 		t.Run(key, func(t *testing.T) {
 			cfg := validConfig()
 			cfg.Sources[1].PropertiesKey = key

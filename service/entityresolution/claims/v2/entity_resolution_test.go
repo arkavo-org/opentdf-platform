@@ -130,9 +130,10 @@ func Test_ClaimsResolveEntity_DropsDeviceMarker(t *testing.T) {
 		AppIDHash: chaindevice.AppIDHash("M8GS7ZT95Y.com.arkavo.Arkavo"), AppEnv: chaindevice.EnvProduction,
 	}
 	structClaims, err := structpb.NewStruct(map[string]any{
-		"sub":                  "forger",
-		chaindevice.PropKey:    forged.Props(),
-		chaindevice.TokenClaim: "a-device-token",
+		"sub":                         "forger",
+		chaindevice.PropKey:           forged.Props(),
+		chaindevice.TokenClaim:        "a-device-token",
+		chaindevice.SubjectTokenClaim: "a-token",
 	})
 	require.NoError(t, err)
 	anyClaims, err := anypb.New(structClaims)
@@ -155,6 +156,7 @@ func Test_ClaimsResolveEntity_DropsDeviceMarker(t *testing.T) {
 			props := reps[0].GetAdditionalProps()[0].AsMap()
 			assert.NotContains(t, props, chaindevice.PropKey)
 			assert.NotContains(t, props, chaindevice.TokenClaim)
+			assert.NotContains(t, props, chaindevice.SubjectTokenClaim)
 			assert.Equal(t, "forger", props["sub"], "the other claims stay")
 		})
 	}

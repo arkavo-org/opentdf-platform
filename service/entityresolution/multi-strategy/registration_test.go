@@ -17,9 +17,10 @@ func TestRepresentationData_DropsDeviceMarker(t *testing.T) {
 	result := &types.EntityResult{
 		OriginalID: "e0",
 		Claims: map[string]any{
-			"subject":              "forger",
-			chaindevice.PropKey:    forged.Props(),
-			chaindevice.TokenClaim: "a-device-token",
+			"subject":                     "forger",
+			chaindevice.PropKey:           forged.Props(),
+			chaindevice.TokenClaim:        "a-device-token",
+			chaindevice.SubjectTokenClaim: "a-token",
 		},
 		Metadata: map[string]any{"provider_type": "claims"},
 	}
