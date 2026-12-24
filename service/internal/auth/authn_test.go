@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -909,20 +911,172 @@ func TestActorToken(t *testing.T) {
 		require.ErrorContains(t, err, "token has no subject")
 	})
 
-	t.Run("a refused credential is not logged", func(t *testing.T) {
+	t.Run("a refused sign-in is logged once, without the credentials", func(t *testing.T) {
+		const procedure = "/kas.AccessService/Rewrap"
+		token := mint("user-1", nil)
+		dpopBearer := mint("user-1", map[string]any{"cnf": map[string]any{"jkt": "thumbprint"}})
+		proof := "proof-" + token
+		logging := *auth
+		logging.ipcReauthRoutes = []string{procedure}
+		httpCall := func(h http.Handler, headers http.Header) {
+			req := httptest.NewRequest(http.MethodPost, procedure, strings.NewReader("{}"))
+			req.Header = headers
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		}
+		for name, call := range map[string]func(http.Header){
+			"http": func(h http.Header) { httpCall(logging.MuxHandler(http.NotFoundHandler()), h) },
+			"connect": func(h http.Header) {
+				_, handler := kasconnect.NewAccessServiceHandler(&kasconnect.UnimplementedAccessServiceHandler{},
+					connect.WithInterceptors(logging.ConnectUnaryServerInterceptor()))
+				httpCall(handler, h)
+			},
+			"in-process": func(h http.Header) {
+				_, err := logging.ipcReauthCheck(t.Context(), procedure, h)
+				assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+			},
+		} {
+			for header, reason := range map[string]string{
+				token:                "not of type bearer or dpop",
+				"Basic " + token:     "not of type bearer or dpop",
+				"Bearer x" + token:   "cwt: ",
+				"Bearer !" + token:   "not valid base64",
+				"DPoP " + dpopBearer: "invalid DPoP JWT",
+			} {
+				t.Run(name+" "+reason, func(t *testing.T) {
+					buf := &bytes.Buffer{}
+					logging.logger = &logger.Logger{Logger: slog.New(slog.NewJSONHandler(buf, nil))}
+					call(http.Header{"Authorization": {header}, "Dpop": {proof}})
+
+					var line map[string]any
+					require.NoError(t, json.Unmarshal(buf.Bytes(), &line), "want one line, got %q", buf.String())
+					assert.Equal(t, "WARN", line["level"])
+					assert.Equal(t, "unauthenticated", line["msg"])
+					assert.Contains(t, line["error"], reason)
+					assert.Equal(t, procedure, line["route"])
+					for _, secret := range []string{token, dpopBearer} {
+						assert.NotContains(t, buf.String(), secret[:12])
+						assert.NotContains(t, buf.String(), secret[len(secret)-12:])
+					}
+				})
+			}
+		}
+	})
+
+	newDPoPKey := func(t *testing.T) (jwk.Key, jwk.Key) {
+		t.Helper()
+		raw, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err)
+		key, err := jwk.FromRaw(raw)
+		require.NoError(t, err)
+		require.NoError(t, key.Set(jwk.AlgorithmKey, jwa.RS256))
+		public, err := key.PublicKey()
+		require.NoError(t, err)
+		return key, public
+	}
+	thumbprintOf := func(t *testing.T, key jwk.Key) string {
+		t.Helper()
+		sum, err := key.Thumbprint(crypto.SHA256)
+		require.NoError(t, err)
+		return base64.RawURLEncoding.EncodeToString(sum)
+	}
+	// logged gives a copy of auth and what it logs.
+	logged := func() (*Authentication, *bytes.Buffer) {
 		buf := &bytes.Buffer{}
 		logging := *auth
 		logging.logger = &logger.Logger{Logger: slog.New(slog.NewJSONHandler(buf, nil))}
-		token := mint("user-1", nil)
-		for _, header := range []string{token, "Basic " + token, "Bearer x" + token} {
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.Header.Set("Authorization", header)
-			rec := httptest.NewRecorder()
-			logging.MuxHandler(http.NotFoundHandler()).ServeHTTP(rec, req)
-			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		return &logging, buf
+	}
+
+	t.Run("a refusal logs the path, not the query, origin or host", func(t *testing.T) {
+		key, public := newDPoPKey(t)
+		bearer := mint("user-1", map[string]any{"cnf": map[string]any{"jkt": thumbprintOf(t, public)}})
+		proof := makeDPoPToken(t, dpopTestCase{
+			key: public, actualSigningKey: key, accessToken: []byte(bearer), alg: jwa.RS256,
+			typ: dpopJWTType, htm: http.MethodPost, htu: "https://other.example/?secret-htu", iat: time.Now(),
+		})
+		for name, headers := range map[string]http.Header{
+			"bad token":       {"Authorization": {"Bearer x"}},
+			"valid token":     {"Authorization": {"DPoP " + bearer}, "Dpop": {proof}},
+			"no proof at all": {"Authorization": {"DPoP " + bearer}},
+		} {
+			for _, origin := range []string{"", "%zz", "https://user:secret-pass@origin.example/?secret-origin"} {
+				t.Run(name+" "+origin, func(t *testing.T) {
+					logging, buf := logged()
+					req := httptest.NewRequest(http.MethodPost, "/thing?access_token=secret-query", nil)
+					req.Host = "secret-host.example"
+					req.Header = headers.Clone()
+					if origin != "" {
+						req.Header.Set("Origin", origin)
+					}
+					rec := httptest.NewRecorder()
+					logging.MuxHandler(http.NotFoundHandler()).ServeHTTP(rec, req)
+					assert.Equal(t, http.StatusUnauthorized, rec.Code)
+
+					var line map[string]any
+					require.NoError(t, json.Unmarshal(buf.Bytes(), &line), "want one line, got %q", buf.String())
+					assert.Equal(t, "/thing", line["route"])
+					assert.NotContains(t, buf.String(), "secret")
+					assert.NotContains(t, buf.String(), "origin.example")
+				})
+			}
 		}
-		assert.Contains(t, buf.String(), "not of type bearer or dpop")
-		assert.NotContains(t, buf.String(), token[:40])
+	})
+
+	t.Run("a refused proof's key is not identified", func(t *testing.T) {
+		_, bound := newDPoPKey(t)
+		key, public := newDPoPKey(t)
+		bearer := mint("user-1", map[string]any{"cnf": map[string]any{"jkt": thumbprintOf(t, bound)}})
+		proof := makeDPoPToken(t, dpopTestCase{
+			key: public, actualSigningKey: key, accessToken: []byte(bearer), alg: jwa.RS256,
+			typ: dpopJWTType, htm: http.MethodPost, htu: "/a/path", iat: time.Now(),
+		})
+		logging, buf := logged()
+		_, _, err := logging.checkToken(t.Context(), []string{"DPoP " + bearer},
+			receiverInfo{u: []string{"/a/path"}, m: []string{http.MethodPost}}, []string{proof}, nil)
+		require.ErrorContains(t, err, "didn't match the thumbprint")
+		assert.Contains(t, buf.String(), "didn't match the thumbprint")
+		assert.NotContains(t, buf.String(), thumbprintOf(t, bound))
+		assert.NotContains(t, buf.String(), thumbprintOf(t, public))
+	})
+
+	t.Run("a refused actor token is not logged", func(t *testing.T) {
+		for reason, actor := range map[string]string{
+			"invalid actor token":  "x" + mint("https://arks.test", nil),
+			"actor not authorized": mint("https://arks.test", nil),
+			"no subject":           mint("", nil),
+		} {
+			logging, buf := logged()
+			_, _, err := logging.checkToken(t.Context(), []string{"Bearer " + mint("user-1", nil)}, receiverInfo{}, nil, []string{actor})
+			require.ErrorContains(t, err, reason)
+			assert.Contains(t, buf.String(), reason)
+			assert.NotContains(t, buf.String(), actor[:12])
+			assert.NotContains(t, buf.String(), actor[len(actor)-12:])
+		}
+	})
+
+	t.Run("a refusal quoting the request is logged bounded", func(t *testing.T) {
+		key, public := newDPoPKey(t)
+		bearer := mint("user-1", map[string]any{"cnf": map[string]any{"jkt": "thumbprint"}})
+		long := strings.Repeat("x", 100_000)
+		proof := makeDPoPToken(t, dpopTestCase{
+			key: public, actualSigningKey: key, accessToken: []byte(bearer), alg: jwa.RS256,
+			typ: long, htm: http.MethodPost, htu: "/a/path", iat: time.Now(),
+		})
+		logging, buf := logged()
+		_, _, err := logging.checkToken(t.Context(), []string{"DPoP " + bearer},
+			receiverInfo{path: "/" + long}, []string{proof}, nil)
+		require.ErrorContains(t, err, "invalid typ")
+		assert.Contains(t, buf.String(), "invalid typ")
+		assert.Less(t, buf.Len(), 1024)
+	})
+
+	t.Run("a refusal's text is bounded", func(t *testing.T) {
+		assert.Equal(t, "short", boundedText("short", 8))
+		assert.Equal(t, "12345678...", boundedText("123456789", 8))
+		assert.Equal(t, "1234567...", boundedText("1234567é", 8), "a character cut in two is dropped")
 	})
 
 	t.Run("actor not listed in act claim is rejected", func(t *testing.T) {

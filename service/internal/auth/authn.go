@@ -81,6 +81,9 @@ var (
 	canonicalIPCHeaderAccessToken = http.CanonicalHeaderKey("x-ipc-access-token")
 )
 
+// maxLoggedTextLen bounds a log field that may quote a request or a panic.
+const maxLoggedTextLen = 256
+
 const (
 	refreshInterval = 15 * time.Minute
 	dpopJWTType     = "dpop+jwt"
@@ -184,6 +187,8 @@ type receiverInfo struct {
 	u []string
 	// Allowed HTTP methods of the request
 	m []string
+	// Path of the request, for the log: no query, origin or host
+	path string
 }
 
 func normalizeURL(o string, u *url.URL) string {
@@ -224,15 +229,11 @@ func (a Authentication) MuxHandler(handler http.Handler) http.Handler {
 			}
 		}
 		accessTok, ctx, err := a.checkToken(r.Context(), header, receiverInfo{
-			u: []string{normalizeURL(origin, r.URL)},
-			m: []string{r.Method},
+			u:    []string{normalizeURL(origin, r.URL)},
+			m:    []string{r.Method},
+			path: r.URL.Path,
 		}, dp, actorHdr)
 		if err != nil {
-			log.WarnContext(ctx,
-				"unauthenticated",
-				slog.Any("error", err),
-				slog.Any("dpop", dp),
-			)
 			http.Error(w, "unauthenticated", http.StatusUnauthorized)
 			return
 		}
@@ -311,8 +312,9 @@ func (a Authentication) ConnectUnaryServerInterceptor() connect.UnaryInterceptor
 			log := a.logger
 
 			ri := receiverInfo{
-				u: []string{req.Spec().Procedure},
-				m: []string{http.MethodPost},
+				u:    []string{req.Spec().Procedure},
+				m:    []string{http.MethodPost},
+				path: req.Spec().Procedure,
 			}
 
 			// Interceptor Logic
@@ -467,8 +469,31 @@ func getAction(method string) string {
 	return ActionOther
 }
 
-// checkToken is a helper function to verify the token.
+// checkToken verifies the credentials of a request. It logs a refusal, which
+// the caller only learns as "unauthenticated": the reason, never the
+// credentials.
 func (a *Authentication) checkToken(ctx context.Context, authHeader []string, dpopInfo receiverInfo, dpopHeader []string, actorHeader []string) (jwt.Token, context.Context, error) {
+	token, authCtx, err := a.verifyCredentials(ctx, authHeader, dpopInfo, dpopHeader, actorHeader)
+	if err != nil {
+		// The route and some reasons quote the request, so both are bounded.
+		a.logger.WarnContext(ctx, "unauthenticated",
+			slog.String("error", boundedText(err.Error(), maxLoggedTextLen)),
+			slog.String("route", boundedText(dpopInfo.path, maxLoggedTextLen)),
+		)
+		return nil, nil, err
+	}
+	return token, authCtx, nil
+}
+
+// boundedText is s cut to at most limit bytes, marked when it was cut.
+func boundedText(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "") + "..."
+}
+
+func (a *Authentication) verifyCredentials(ctx context.Context, authHeader []string, dpopInfo receiverInfo, dpopHeader []string, actorHeader []string) (jwt.Token, context.Context, error) {
 	// Use the test function if it is set
 	if a._testCheckTokenFunc != nil {
 		return a._testCheckTokenFunc(ctx, authHeader, dpopInfo, dpopHeader, actorHeader)
@@ -483,8 +508,7 @@ func (a *Authentication) checkToken(ctx context.Context, authHeader []string, dp
 	case strings.HasPrefix(authHeader[0], "Bearer "):
 		tokenRaw = strings.TrimPrefix(authHeader[0], "Bearer ")
 	default:
-		// The header may be a token sent without its scheme: never log it.
-		a.logger.WarnContext(ctx, "failed to validate authentication header: not of type bearer or dpop")
+		// The header may be a token sent without its scheme: never quote it.
 		return nil, nil, errors.New("not of type bearer or dpop")
 	}
 
@@ -545,7 +569,6 @@ func (a *Authentication) checkToken(ctx context.Context, authHeader []string, dp
 	}
 	dpopKey, _, err := a.validateDPoP(accessToken, tokenRaw, dpopInfo, dpopHeader)
 	if err != nil {
-		a.logger.Warn("failed to validate dpop", slog.Any("err", err))
 		return nil, nil, err
 	}
 	ctx = ctxAuth.ContextWithAuthNInfo(ctx, dpopKey, accessToken, tokenRaw)
@@ -651,7 +674,7 @@ func (a Authentication) validateDPoP(accessToken jwt.Token, acessTokenRaw string
 
 	thumbprintStr := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(thumbprint)
 	if thumbprintStr != jkt {
-		return nil, false, fmt.Errorf("the `jkt` from the DPoP JWT didn't match the thumbprint from the access token; cnf.jkt=[%v], computed=[%v]", jkt, thumbprintStr)
+		return nil, false, errors.New("the `jkt` from the DPoP JWT didn't match the thumbprint from the access token")
 	}
 	if keyBound {
 		if err := proofAlgorithmMatchesKey(protectedHeaders.Algorithm(), dpopKey); err != nil {
@@ -716,7 +739,7 @@ func (a Authentication) validateDPoP(accessToken jwt.Token, acessTokenRaw string
 	}
 
 	if !slices.Contains(dpopInfo.u, htu) {
-		return nil, false, fmt.Errorf("incorrect `htu` claim in DPoP JWT; received [%v], but should match [%v]", htu, dpopInfo.u)
+		return nil, false, errors.New("incorrect `htu` claim in DPoP JWT") // the URLs may hold a query or credentials
 	}
 
 	ath, ok := dpopToken.Get("ath")
@@ -769,8 +792,9 @@ func (a Authentication) ipcReauthCheck(ctx context.Context, path string, header 
 
 			// Validate the token and create a JWT token
 			token, ctxWithJWK, err := a.checkToken(ctx, authHeader, receiverInfo{
-				u: []string{path},
-				m: []string{http.MethodPost},
+				u:    []string{path},
+				m:    []string{http.MethodPost},
+				path: path,
 			}, header["Dpop"], header["X-Actor-Token"])
 			if err != nil {
 				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthenticated"))
