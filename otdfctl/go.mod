@@ -2,7 +2,7 @@ module github.com/opentdf/platform/otdfctl
 
 go 1.26.0
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 require (
 	github.com/adrg/frontmatter v0.2.0

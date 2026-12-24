@@ -2,7 +2,7 @@ module github.com/opentdf/platform/test/integration
 
 go 1.25.0
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 replace (
 	github.com/opentdf/platform/lib/fixtures => ../../lib/fixtures
