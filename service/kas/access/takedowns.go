@@ -1,6 +1,7 @@
 package access
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -84,14 +85,25 @@ func (c TakedownsConfig) Validate() error {
 	return nil
 }
 
-// TakedownStore lists the policy uuids currently taken down. A store returns
-// the whole list or an error, never part of it.
-type TakedownStore interface {
-	ScanActive(ctx context.Context) ([]string, error)
+// Takedown is one active takedown. Without Recording it covers every object
+// whose policy has the uuid. With it, only an object whose verified policy
+// binding is one of Bindings: the binding is an HMAC of the policy under the
+// object's own key, so another recording reusing the uuid has a different one.
+type Takedown struct {
+	PolicyUUID string
+	Recording  bool
+	// Bindings are raw HMAC bytes, as decodePolicyBinding returns them.
+	Bindings [][]byte
 }
 
-// TakedownList holds the latest successfully loaded set of taken-down policy
-// uuids and reloads it in the background.
+// TakedownStore lists the active takedowns. A store returns the whole list or
+// an error, never part of it.
+type TakedownStore interface {
+	ScanActive(ctx context.Context) ([]Takedown, error)
+}
+
+// TakedownList holds the latest successfully loaded takedowns by policy uuid
+// and reloads them in the background.
 type TakedownList struct {
 	store      TakedownStore
 	log        *logger.Logger
@@ -99,7 +111,7 @@ type TakedownList struct {
 	staleAlarm time.Duration
 	now        func() time.Time
 
-	set         atomic.Pointer[map[string]struct{}]
+	set         atomic.Pointer[map[string]Takedown]
 	lastSuccess atomic.Int64 // unix nanoseconds; 0 until the first load
 	started     time.Time
 
@@ -125,18 +137,32 @@ func newTakedownList(store TakedownStore, cfg TakedownsConfig, log *logger.Logge
 	}
 }
 
-// Check returns nil when policyUUID may be released, err403 content_removed
-// when it is taken down, and err503 takedowns_unavailable when the list has
-// never loaded, each with its reason word. policyUUID is compared lowercase.
-func (t *TakedownList) Check(policyUUID string) (string, error) {
+// Check returns nil when an object of policyUUID with the verified binding may
+// be released, err403 content_removed when it is taken down, and err503
+// takedowns_unavailable when the list has never loaded, each with its reason
+// word. policyUUID is compared lowercase; binding is the raw HMAC.
+func (t *TakedownList) Check(policyUUID string, binding []byte) (string, error) {
 	set := t.set.Load()
 	if set == nil {
 		return errWordTakedownsUnavailable, err503(errWordTakedownsUnavailable)
 	}
-	if _, ok := (*set)[strings.ToLower(policyUUID)]; ok {
+	if td, ok := (*set)[strings.ToLower(policyUUID)]; ok && td.covers(binding) {
 		return errWordContentRemoved, err403(errWordContentRemoved)
 	}
 	return "", nil
+}
+
+// covers reports whether the takedown applies to an object with binding.
+func (t Takedown) covers(binding []byte) bool {
+	if !t.Recording {
+		return true
+	}
+	for _, b := range t.Bindings {
+		if bytes.Equal(b, binding) {
+			return true
+		}
+	}
+	return false
 }
 
 // Loaded reports whether the list has loaded at least once.
@@ -147,7 +173,7 @@ func (t *TakedownList) Loaded() bool { return t.set.Load() != nil }
 func (t *TakedownList) Refresh(ctx context.Context) error {
 	scanCtx, cancel := context.WithTimeout(ctx, takedownScanTimeout)
 	defer cancel()
-	ids, err := t.store.ScanActive(scanCtx)
+	items, err := t.store.ScanActive(scanCtx)
 	if err != nil {
 		if ctx.Err() != nil {
 			// Stopping: the scan was cancelled, not failed. Nothing to report.
@@ -156,18 +182,18 @@ func (t *TakedownList) Refresh(ctx context.Context) error {
 		t.logFailure(ctx, err)
 		return err
 	}
-	set := make(map[string]struct{}, len(ids))
+	set := make(map[string]Takedown, len(items))
 	skipped := 0
 	example := ""
-	for _, id := range ids {
-		if !isLowercaseHyphenatedUUID(id) {
+	for _, td := range items {
+		if !isLowercaseHyphenatedUUID(td.PolicyUUID) {
 			if skipped == 0 {
-				example = id
+				example = td.PolicyUUID
 			}
 			skipped++
 			continue
 		}
-		set[id] = struct{}{}
+		set[td.PolicyUUID] = td
 	}
 	if skipped > 0 {
 		t.log.WarnContext(
@@ -258,7 +284,7 @@ type lazyTakedownStore struct {
 	store TakedownStore
 }
 
-func (l *lazyTakedownStore) ScanActive(ctx context.Context) ([]string, error) {
+func (l *lazyTakedownStore) ScanActive(ctx context.Context) ([]Takedown, error) {
 	l.mu.Lock()
 	if l.store == nil {
 		s, err := l.build(ctx, l.cfg)
@@ -294,14 +320,14 @@ func (p *Provider) StartTakedowns(ctx context.Context, cfg TakedownsConfig) (*Ta
 
 // checkReleasable runs the release checks that need the verified policy: a
 // policy reserved for the licensed media key server, then the takedown list
-// (when on). It returns the reason word for the audit record and the
-// per-object error, or "" and nil.
-func (p *Provider) checkReleasable(policy *Policy) (string, error) {
+// (when on). binding is the object's verified policy binding. It returns the
+// reason word for the audit record and the per-object error, or "" and nil.
+func (p *Provider) checkReleasable(policy *Policy, binding []byte) (string, error) {
 	if policy.reservedForLicensedKeyServer {
 		return errWordLicensedPlaybackOnly, err403(errWordLicensedPlaybackOnly)
 	}
 	if p.takedowns != nil {
-		return p.takedowns.Check(policy.UUID.String())
+		return p.takedowns.Check(policy.UUID.String(), binding)
 	}
 	return "", nil
 }

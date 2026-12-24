@@ -498,7 +498,7 @@ services:
 
 With a table configured, key rewrap refuses to release a key whose policy uuid has been taken down. The check runs for each key access object after its policy binding is verified and before the access decision, on the uuid of that verified policy, compared in lowercase. A refused key access object fails on its own with `content_removed` (permission denied); other key access objects and policies in the same request are unaffected. A legacy single-object request is answered with that error, as for a denial.
 
-The list is the table's items whose `state` is `active`, keyed by `policyUuid` (a lowercase hyphenated uuid; other values are skipped and logged). The KAS reads it with a filtered `Scan` that projects only `policyUuid` and `state`, so its AWS identity needs only `dynamodb:Scan` on that table, using the default AWS credential chain. The list is loaded in the background at startup and reloaded every `refresh`. A failed reload keeps the last list and logs a warning; once the last successful load is older than `stale_alarm`, each failure also logs the error `takedown list stale`. Startup does not wait for the first load, but until it succeeds every key access object is refused with `takedowns_unavailable` (unavailable, retryable). With no table, there is no check and no AWS client. The block is read at startup; changing it needs a restart.
+The list is the table's items whose `state` is `active`, keyed by `policyUuid` (a lowercase hyphenated uuid; other values are skipped and logged). An item covers every key access object under its uuid, unless its `scope` is `recording`: then it covers only the objects whose verified policy binding is in its `policyBindings`, a list of strings, each the standard base64 of the 32-byte HMAC. Bindings are compared as bytes, so a manifest may write its own in either accepted form. An item with any other `scope`, or with a missing, empty or malformed `policyBindings`, covers the whole uuid. The KAS reads the table with a filtered `Scan` that projects only `policyUuid`, `state`, `scope` and `policyBindings`, so its AWS identity needs only `dynamodb:Scan` on that table, using the default AWS credential chain. The list is loaded in the background at startup and reloaded every `refresh`. A failed reload keeps the last list and logs a warning; once the last successful load is older than `stale_alarm`, each failure also logs the error `takedown list stale`. Startup does not wait for the first load, but until it succeeds every key access object is refused with `takedowns_unavailable` (unavailable, retryable). With no table, there is no check and no AWS client. The block is read at startup; changing it needs a restart.
 
 Independently of the table, keys reserved for the licensed media key server are not released by key rewrap: such a key access object fails with `licensed_playback_only` (permission denied).
 
@@ -829,6 +829,24 @@ While `constraints.publishing_status` withholds a creator, every grant carrying 
       client_secret: ""   # a secret: supply it as the seal key is, never in a committed file
       # timeout: 3s      # at most 5s; the source deadline usually bounds it first
       # cache_ttl: 5s    # at most 5s
+```
+
+**Moderator review (moderator-review).** A person whose verified token names `moderator` in `arkavo_roles` reads two things: `https://arkavo.net/attr/moderation/value/report`, which the notes of reports are sealed to, and each requested value of the source's other definitions that a report under review names. It never grants `publish`. The reports come from arks, `GET /moderation/v1/review-access`, 200 `{"attributes":[{"fqn","reportId"}]}`, over the connection of `constraints.publishing_status`, which must be set; the answer is reused for that block's `cache_ttl` (at most 5 s) and each grant expires with it, so access ends within about 5 s of the report being closed. arks is asked only for a moderator, and only when a requested value could be granted. A failure grants nothing but the notes' value. Each grant is logged as `composite: moderator review access granted` with `account_id`, `fqn` and `report_id`.
+
+`grants` must include `https://arkavo.net/attr/moderation`, which the source owns; the other definitions keep their own source, and this is the one type that may grant beside it. `actions` only `read`, `subjects` only `person`, no options. `pep_assertable` must stay unset: the role counts only from a token the platform verified, so a decision asked with a claims chain grants nothing here.
+
+```yaml
+      - id: moderator-review
+        type: moderator-review
+        issuer: https://identity.arkavo.net
+        grants:
+          - https://arkavo.net/attr/moderation
+          - https://patreon.arkavo.com/attr/campaign
+          - https://patreon.arkavo.com/attr/campaign-tier
+          - https://arkavo.net/attr/creator
+          - https://arkavo.net/attr/purchase
+        actions: [read]
+        subjects: [person]
 ```
 
 **Converting a `patreon` or `arkavo` mode config.** Those modes are gone: `mode: patreon` or `mode: arkavo`, in any case, is a startup error. So is any of their top-level keys below, with or without `sources`, and an `evidence` or `constraints` block without `sources` (it would otherwise start Keycloak). `cache_expiration` stays where it is.
