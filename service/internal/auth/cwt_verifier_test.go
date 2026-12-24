@@ -1,16 +1,22 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -528,7 +534,7 @@ func TestCWTVerifier_RejectsContentType(t *testing.T) {
 	}
 }
 
-var mldsaTestKid = []byte("mldsa-kid")
+var mldsaTestKid = bytes.Repeat([]byte{0x4d}, 32)
 
 func newMLDSA87(t *testing.T) *mldsa.PrivateKey {
 	t.Helper()
@@ -594,51 +600,95 @@ func (s mldsaTestSigner) Sign(_ io.Reader, content []byte) ([]byte, error) {
 	return s.priv.Sign(nil, content, s.opts)
 }
 
-func TestCWTVerifier_MLDSA87(t *testing.T) {
-	es := []byte("es-kid")
-	esPriv, _ := newP256(t)
-	pq := newMLDSA87(t)
-	srv := keySetServer(t, encodeKeySet(t, es256COSEKey(t, &esPriv.PublicKey, es), mldsaCOSEKey(pq.PublicKey())))
-	verifier := func(alg string) *CWTVerifier {
-		v, err := NewCWTVerifier(t.Context(), CWTVerifierConfig{
-			COSEKeysURL: srv.URL, Issuer: "i", Audience: "a", Algorithm: alg,
-		}, nil)
-		require.NoError(t, err)
-		return v
+// signES256CWT is signMLDSACWT for ES256.
+func signES256CWT(t *testing.T, priv *ecdsa.PrivateKey, kid []byte, edit func(*cose.Sign1Message)) string {
+	t.Helper()
+	payload, err := cbor.Marshal(standardClaims("i", "a", "s", time.Hour))
+	require.NoError(t, err)
+	msg := cose.NewSign1Message()
+	msg.Payload = payload
+	msg.Headers.Protected[cose.HeaderLabelAlgorithm] = cose.AlgorithmES256
+	msg.Headers.Protected[cose.HeaderLabelKeyID] = kid
+	if edit != nil {
+		edit(msg)
 	}
-	esToken := signCWT(t, esPriv, es, standardClaims("i", "a", "s", time.Hour), nil)
-	pqToken := signMLDSACWT(t, pq, nil, nil)
+	signer, err := cose.NewSigner(cose.AlgorithmES256, priv)
+	require.NoError(t, err)
+	require.NoError(t, msg.Sign(rand.Reader, nil, signer))
+	raw, err := msg.MarshalCBOR()
+	require.NoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func TestCWTVerifier_KeySelection(t *testing.T) {
+	const (
+		noKid       = "names no key in its protected header"
+		unprotected = "unprotected header"
+		noKey       = "no usable COSE key has the token's kid"
+		badSig      = "signature does not verify"
+	)
+	es, es2 := []byte("es-kid"), []byte("es-kid-2")
+	esPriv, _ := newP256(t)
+	es2Priv, _ := newP256(t)
+	pq, pq2 := newMLDSA87(t), newMLDSA87(t)
+	pq2Kid := bytes.Repeat([]byte{0x4e}, 32)
+	pq2Key := mldsaCOSEKey(pq2.PublicKey())
+	pq2Key[2] = pq2Kid
+	srv := keySetServer(t, encodeKeySet(t,
+		es256COSEKey(t, &esPriv.PublicKey, es), es256COSEKey(t, &es2Priv.PublicKey, es2),
+		mldsaCOSEKey(pq.PublicKey()), pq2Key))
+	defer srv.Close()
+
+	setKid := func(kid []byte) func(*cose.Sign1Message) {
+		return func(m *cose.Sign1Message) { m.Headers.Protected[cose.HeaderLabelKeyID] = kid }
+	}
+	dropKid := func(m *cose.Sign1Message) { delete(m.Headers.Protected, cose.HeaderLabelKeyID) }
+	moveKid := func(m *cose.Sign1Message) {
+		m.Headers.Unprotected[cose.HeaderLabelKeyID] = m.Headers.Protected[cose.HeaderLabelKeyID]
+		dropKid(m)
+	}
+	addUnprotected := func(m *cose.Sign1Message) { m.Headers.Unprotected[int64(99)] = int64(1) }
+	esToken, pqToken := signES256CWT(t, esPriv, es, nil), signMLDSACWT(t, pq, nil, nil)
 
 	for name, c := range map[string]struct {
 		alg, token string
-		ok         bool
+		refusal    string // empty: accepted
 	}{
-		"both: es256":         {"", esToken, true},
-		"both: ml-dsa":        {"", pqToken, true},
-		"es256 only: es256":   {algorithmES256, esToken, true},
-		"es256 only: ml-dsa":  {algorithmES256, pqToken, false},
-		"ml-dsa only: ml-dsa": {algorithmMLDSA87, pqToken, true},
-		"ml-dsa only: es256":  {algorithmMLDSA87, esToken, false},
-		"another ml-dsa key":  {"", signMLDSACWT(t, newMLDSA87(t), nil, nil), false},
-		"a non-empty context": {"", signMLDSACWT(t, pq, &mldsa.Options{Context: "x"}, nil), false},
-		"alg not the key's": {"", signMLDSACWT(t, pq, nil, func(m *cose.Sign1Message) {
+		"both: es256":                  {"", esToken, ""},
+		"both: ml-dsa":                 {"", pqToken, ""},
+		"es256 only: es256":            {algorithmES256, esToken, ""},
+		"es256 only: ml-dsa":           {algorithmES256, pqToken, noKey},
+		"ml-dsa only: ml-dsa":          {algorithmMLDSA87, pqToken, ""},
+		"ml-dsa only: es256":           {algorithmMLDSA87, esToken, noKey},
+		"es256: no kid":                {"", signES256CWT(t, esPriv, es, dropKid), noKid},
+		"es256: empty kid":             {"", signES256CWT(t, esPriv, []byte{}, nil), noKid},
+		"es256: kid only unprotected":  {"", signES256CWT(t, esPriv, es, moveKid), noKid},
+		"es256: unprotected header":    {"", signES256CWT(t, esPriv, es, addUnprotected), unprotected},
+		"es256: another key's kid":     {"", signES256CWT(t, esPriv, es2, nil), badSig},
+		"es256: unlisted kid":          {"", signES256CWT(t, esPriv, []byte("other"), nil), noKey},
+		"ml-dsa: no kid":               {"", signMLDSACWT(t, pq, nil, dropKid), noKid},
+		"ml-dsa: kid only unprotected": {"", signMLDSACWT(t, pq, nil, moveKid), noKid},
+		"ml-dsa: unprotected header":   {"", signMLDSACWT(t, pq, nil, addUnprotected), unprotected},
+		"ml-dsa: another key's kid":    {"", signMLDSACWT(t, pq, nil, setKid(pq2Kid)), badSig},
+		"ml-dsa: an es256 key's kid":   {"", signMLDSACWT(t, pq, nil, setKid(es)), badSig},
+		"ml-dsa: an unlisted key":      {"", signMLDSACWT(t, newMLDSA87(t), nil, nil), badSig},
+		"ml-dsa: a non-empty context":  {"", signMLDSACWT(t, pq, &mldsa.Options{Context: "x"}, nil), badSig},
+		"ml-dsa: alg not the key's": {"", signMLDSACWT(t, pq, nil, func(m *cose.Sign1Message) {
 			m.Headers.Protected[cose.HeaderLabelAlgorithm] = cose.AlgorithmES256
-		}), false},
-		"an unprotected header": {"", signMLDSACWT(t, pq, nil, func(m *cose.Sign1Message) {
-			m.Headers.Unprotected[int64(99)] = int64(1)
-		}), false},
-		"no kid": {"", signMLDSACWT(t, pq, nil, func(m *cose.Sign1Message) {
-			delete(m.Headers.Protected, cose.HeaderLabelKeyID)
-		}), false},
-		"a critical header": {"", signMLDSACWT(t, pq, nil, func(m *cose.Sign1Message) {
+		}), "algorithm mismatch"},
+		"ml-dsa: a critical header": {"", signMLDSACWT(t, pq, nil, func(m *cose.Sign1Message) {
 			m.Headers.Protected[int64(99)] = int64(1)
 			m.Headers.Protected[cose.HeaderLabelCritical] = []any{int64(99)}
-		}), false},
+		}), "critical headers"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			claims, err := verifier(c.alg).VerifyCWTClaims(t.Context(), c.token)
-			if !c.ok {
-				require.Error(t, err)
+			v, err := NewCWTVerifier(t.Context(), CWTVerifierConfig{
+				COSEKeysURL: srv.URL, Issuer: "i", Audience: "a", Algorithm: c.alg,
+			}, nil)
+			require.NoError(t, err)
+			claims, err := v.VerifyCWTClaims(t.Context(), c.token)
+			if c.refusal != "" {
+				require.ErrorContains(t, err, c.refusal)
 				return
 			}
 			require.NoError(t, err)
@@ -647,39 +697,254 @@ func TestCWTVerifier_MLDSA87(t *testing.T) {
 	}
 }
 
+func TestCWTVerifier_TimeClaims(t *testing.T) {
+	priv, kid := newP256(t)
+	srv := keySetServer(t, coseKeySetFromPub(t, &priv.PublicKey, kid))
+	defer srv.Close()
+	v, err := NewCWTVerifier(t.Context(), CWTVerifierConfig{COSEKeysURL: srv.URL, Issuer: "i", Audience: "a"}, nil)
+	require.NoError(t, err)
+
+	const noExp, badNbf = "no numeric exp", "nbf is not numeric"
+	now := time.Now().Unix()
+	for name, c := range map[string]struct {
+		label   int64
+		value   any // nil: the claim is absent
+		refusal string
+	}{
+		"exp absent":      {cwtLabelExp, nil, noExp},
+		"exp text":        {cwtLabelExp, "4102444800", noExp},
+		"exp bool":        {cwtLabelExp, true, noExp},
+		"exp NaN":         {cwtLabelExp, math.NaN(), noExp},
+		"exp infinite":    {cwtLabelExp, math.Inf(1), noExp},
+		"exp past int64":  {cwtLabelExp, uint64(math.MaxUint64), noExp},
+		"exp tagged time": {cwtLabelExp, cbor.Tag{Number: 1, Content: now + 60}, noExp},
+		"exp passed":      {cwtLabelExp, now - 1, "expired"},
+		"exp fractional":  {cwtLabelExp, float64(now) + 60.5, ""},
+		"nbf absent":      {cwtLabelNbf, nil, ""},
+		"nbf passed":      {cwtLabelNbf, now - 1, ""},
+		"nbf ahead":       {cwtLabelNbf, now + 60, "not yet valid"},
+		"nbf text":        {cwtLabelNbf, "0", badNbf},
+		"nbf past int64":  {cwtLabelNbf, uint64(math.MaxUint64), badNbf},
+	} {
+		t.Run(name, func(t *testing.T) {
+			claims := standardClaims("i", "a", "s", time.Hour)
+			claims[c.label] = c.value
+			if c.value == nil {
+				delete(claims, c.label)
+			}
+			_, err := v.VerifyAccessToken(t.Context(), signCWT(t, priv, kid, claims, nil))
+			if c.refusal != "" {
+				require.ErrorContains(t, err, c.refusal)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// Keys and tokens made by another implementation.
+func TestCWTVerifier_OpenSSLVectors(t *testing.T) {
+	raw, err := os.ReadFile("testdata/openssl_cwt_vectors.json")
+	require.NoError(t, err)
+	var vec struct {
+		Issuer     string            `json:"issuer"`
+		Audience   string            `json:"audience"`
+		Subject    string            `json:"subject"`
+		COSEKeySet string            `json:"cose_key_set"`
+		Tokens     map[string]string `json:"tokens"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &vec))
+	keySet, err := base64.RawURLEncoding.DecodeString(vec.COSEKeySet)
+	require.NoError(t, err)
+	srv := keySetServer(t, keySet)
+	defer srv.Close()
+	require.Len(t, vec.Tokens, 2)
+	for alg, token := range vec.Tokens {
+		t.Run(alg, func(t *testing.T) {
+			v, err := NewCWTVerifier(t.Context(), CWTVerifierConfig{
+				COSEKeysURL: srv.URL, Issuer: vec.Issuer, Audience: vec.Audience, Algorithm: alg,
+			}, nil)
+			require.NoError(t, err)
+			claims, err := v.VerifyCWTClaims(t.Context(), token)
+			require.NoError(t, err)
+			assert.Equal(t, vec.Subject, claims["sub"])
+		})
+	}
+}
+
 func TestDecodeCOSEKeySet_SkipsUnusableEntries(t *testing.T) {
 	pub := newMLDSA87(t).PublicKey()
 	esPriv, _ := newP256(t)
 	good := es256COSEKey(t, &esPriv.PublicKey, []byte("es"))
-	edited := func(label int64, value any) map[int64]any {
+	akp := func(label int64, value any) map[int64]any {
 		m := mldsaCOSEKey(pub)
 		m[label] = value
 		return m
 	}
-	noAlg := mldsaCOSEKey(pub)
-	delete(noAlg, 3)
-	noKid := mldsaCOSEKey(pub)
-	delete(noKid, 2)
-	otherES := es256COSEKey(t, &esPriv.PublicKey, []byte("es"))
-	otherES[3] = -35
-	for name, bad := range map[string]map[int64]any{
-		"no alg":        noAlg,
-		"no kid":        noKid,
-		"ml-dsa-65":     edited(3, -49),
-		"short pub":     edited(-1, pub.Bytes()[1:]),
-		"a private key": edited(-2, make([]byte, mldsa.PrivateKeySize)),
-		"another kty":   edited(1, 1),
-		"ec2 for es384": otherES,
+	ec2 := func(label int64, value any) map[int64]any {
+		m := es256COSEKey(t, &esPriv.PublicKey, []byte("es"))
+		m[label] = value
+		return m
+	}
+	without := func(m map[int64]any, label int64) map[int64]any {
+		delete(m, label)
+		return m
+	}
+	for name, c := range map[string]struct {
+		entry  any
+		reason string
+	}{
+		"text":                 {"key", "not a map"},
+		"an integer":           {7, "not a map"},
+		"a text label":         {map[any]any{1: 2, "kid": "es"}, "not a map"},
+		"another kty":          {akp(1, 1), "kty"},
+		"ml-dsa: no alg":       {without(mldsaCOSEKey(pub), 3), "alg"},
+		"ml-dsa: 65":           {akp(3, -49), "alg"},
+		"ml-dsa: a float alg":  {akp(3, -50.9), "alg"},
+		"ml-dsa: no kid":       {akp(2, []byte{}), "kid"},
+		"ml-dsa: a short kid":  {akp(2, mldsaTestKid[1:]), "kid"},
+		"ml-dsa: short pub":    {akp(-1, pub.Bytes()[1:]), "pub"},
+		"ml-dsa: private key":  {akp(-2, make([]byte, mldsa.PrivateKeySize)), "members"},
+		"es256: es384's alg":   {ec2(3, -35), "alg"},
+		"es256: another curve": {ec2(-1, 2), "crv"},
+		"es256: short x":       {ec2(-2, make([]byte, 31)), "coordinate"},
+		"es256: long y":        {ec2(-3, make([]byte, 33)), "coordinate"},
+		"es256: off the curve": {ec2(-2, make([]byte, 32)), "curve"},
+		"es256: private key":   {ec2(-4, make([]byte, 32)), "private"},
+		"es256: no kid":        {without(ec2(3, -7), 2), "kid"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := decodeCOSEKeySet(encodeKeySet(t, bad))
-			require.Error(t, err)
-			keys, err := decodeCOSEKeySet(encodeKeySet(t, bad, good))
+			alone, err := cbor.Marshal([]any{c.entry})
+			require.NoError(t, err)
+			_, _, err = decodeCOSEKeySet(alone)
+			require.ErrorContains(t, err, "no usable")
+			require.ErrorContains(t, err, c.reason)
+
+			beside, err := cbor.Marshal([]any{c.entry, good})
+			require.NoError(t, err)
+			keys, skipped, err := decodeCOSEKeySet(beside)
 			require.NoError(t, err)
 			require.Len(t, keys, 1)
 			assert.Equal(t, algorithmES256, keys[0].name)
+			require.Len(t, skipped, 1)
+			assert.Contains(t, skipped[0], c.reason)
 		})
 	}
+}
+
+// roundTripFunc stands in for the network, so synctest's clock runs.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func keySetResponse(status int, body []byte) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body))}
+}
+
+func newFetchTestVerifier(t *testing.T, fetch roundTripFunc) *CWTVerifier {
+	t.Helper()
+	v, err := NewCWTVerifier(t.Context(), CWTVerifierConfig{
+		COSEKeysURL: "https://idp.example/keys", Issuer: "i", Audience: "a",
+		HTTPClient: &http.Client{Transport: fetch},
+	}, nil)
+	require.NoError(t, err)
+	return v
+}
+
+func TestCWTVerifier_KeySetSizeLimit(t *testing.T) {
+	priv, kid := newP256(t)
+	good := es256COSEKey(t, &priv.PublicKey, kid)
+	body := func(size int) []byte {
+		// The padding entry's own length is encoded in three bytes.
+		pad := size - len(encodeKeySet(t, good, map[int64]any{99: make([]byte, 300)})) + 300
+		b := encodeKeySet(t, good, map[int64]any{99: make([]byte, pad)})
+		require.Len(t, b, size)
+		return b
+	}
+	const limit = 16384
+	token := signES256CWT(t, priv, kid, nil)
+	for size, refusal := range map[int]string{limit: "", limit + 1: "larger than"} {
+		v := newFetchTestVerifier(t, func(*http.Request) (*http.Response, error) {
+			return keySetResponse(http.StatusOK, body(size)), nil
+		})
+		_, err := v.VerifyCWTClaims(t.Context(), token)
+		if refusal == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, refusal)
+		}
+	}
+}
+
+func TestCWTVerifier_FetchTimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		newFetchTestVerifier(t, func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(time.Hour):
+				return nil, errors.New("never answered")
+			}
+		})
+		assert.LessOrEqual(t, time.Since(start), 5*time.Second)
+	})
+}
+
+func TestCWTVerifier_BacksOffAfterAFailedFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		priv, kid := newP256(t)
+		set := encodeKeySet(t, es256COSEKey(t, &priv.PublicKey, kid))
+		token := signES256CWT(t, priv, kid, nil)
+		status, fetches := http.StatusBadGateway, 0
+		v := newFetchTestVerifier(t, func(*http.Request) (*http.Response, error) {
+			fetches++
+			return keySetResponse(status, set), nil
+		})
+		for range 10 {
+			_, err := v.VerifyCWTClaims(t.Context(), token)
+			require.ErrorContains(t, err, "502")
+		}
+		assert.Equal(t, 1, fetches)
+
+		status = http.StatusOK
+		time.Sleep(time.Second)
+		_, err := v.VerifyCWTClaims(t.Context(), token)
+		require.NoError(t, err)
+		assert.Equal(t, 2, fetches)
+	})
+}
+
+// A caller that gives up returns at once, and neither aborts the fetch others
+// wait for nor counts as a failure of the IdP.
+func TestCWTVerifier_CallerDeadlineDoesNotAbortTheFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		priv, kid := newP256(t)
+		set := encodeKeySet(t, es256COSEKey(t, &priv.PublicKey, kid))
+		token := signES256CWT(t, priv, kid, nil)
+		fetches := 0
+		v := newFetchTestVerifier(t, func(r *http.Request) (*http.Response, error) {
+			fetches++
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(3 * time.Second):
+				return keySetResponse(http.StatusOK, set), nil
+			}
+		})
+		time.Sleep(defaultCWTCacheTTL)
+
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := v.VerifyCWTClaims(ctx, token)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, time.Second, time.Since(start))
+
+		_, err = v.VerifyCWTClaims(t.Context(), token)
+		require.NoError(t, err)
+		assert.Equal(t, 2, fetches)
+	})
 }
 
 // A key the IdP stops listing stops verifying once the cache ages out, and a
@@ -697,6 +962,7 @@ func TestCWTVerifier_DroppedKeyStopsVerifying(t *testing.T) {
 	v, err := NewCWTVerifier(t.Context(), CWTVerifierConfig{COSEKeysURL: srv.URL, Issuer: "i", Audience: "a"}, nil)
 	require.NoError(t, err)
 	expire := func() { v.cachedAt = time.Now().Add(-v.cfg.CacheTTL) }
+	endBackoff := func() { v.failedAt = time.Now().Add(-keySetFetchBackoff) }
 	esToken := signCWT(t, esPriv, es, standardClaims("i", "a", "s", time.Hour), nil)
 	pqToken := signMLDSACWT(t, pq, nil, nil)
 	_, err = v.VerifyCWTClaims(t.Context(), esToken)
@@ -708,6 +974,7 @@ func TestCWTVerifier_DroppedKeyStopsVerifying(t *testing.T) {
 	require.Error(t, err)
 
 	status, body = http.StatusOK, encodeKeySet(t, mldsaCOSEKey(pq.PublicKey()))
+	endBackoff()
 	_, err = v.VerifyCWTClaims(t.Context(), esToken)
 	require.Error(t, err)
 	_, err = v.VerifyCWTClaims(t.Context(), pqToken)

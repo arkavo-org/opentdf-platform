@@ -19,11 +19,15 @@
 //     unsigned representation is a safe and cheap bridge. The RAR endpoint
 //     has already enforced trust on the CWT signature.
 //
+// A token must name its key by kid in the protected header, leave the
+// unprotected header empty and carry a numeric exp.
+//
 // Refresh and caching of the COSE Key Set is bounded by CacheTTL: a key the
 // IdP stops listing stops verifying within it.
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -34,6 +38,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -42,6 +47,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/lestrrat-go/jwx/v2/jwt"
 	"github.com/veraison/go-cose"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/opentdf/platform/service/logger"
 )
@@ -81,6 +87,14 @@ const (
 	algorithmMLDSA87   = "ML-DSA-87"
 	defaultCWTCacheTTL = 10 * time.Minute
 
+	// Limits on fetching the key set. An ML-DSA-87 entry is about 2.7 KB.
+	keySetFetchTimeout = 5 * time.Second
+	keySetFetchBackoff = time.Second
+	maxKeySetLen       = 16 << 10
+
+	// mldsaKidLen is an ML-DSA-87 key's kid length: a SHA-256 thumbprint.
+	mldsaKidLen = 32
+
 	// coseAlgorithmMLDSA87 is ML-DSA-87 (RFC 9964), which go-cose doesn't name.
 	coseAlgorithmMLDSA87 = cose.Algorithm(-50)
 )
@@ -116,6 +130,10 @@ type CWTVerifier struct {
 	mu        sync.RWMutex
 	cachedAt  time.Time
 	cachedSet []coseVerificationKey
+	failedAt  time.Time // the last fetch failure, zero after a success
+	fetchErr  error
+
+	fetch singleflight.Group // at most one fetch at a time
 }
 
 // NewCWTVerifier constructs a verifier from config. Performs an eager fetch
@@ -229,38 +247,36 @@ func (v *CWTVerifier) VerifyCWTClaims(ctx context.Context, token string) (map[st
 		return nil, errors.New("cwt: critical headers are not supported")
 	}
 
+	// The key is the one the signed header names, never a guess, and nothing
+	// unsigned is read. Checked before the key set, which may need a fetch.
+	kid, _ := msg.Headers.Protected[cose.HeaderLabelKeyID].([]byte)
+	if len(kid) == 0 {
+		return nil, errors.New("cwt: token names no key in its protected header")
+	}
+	if len(msg.Headers.Unprotected) > 0 {
+		return nil, errors.New("cwt: token has an unprotected header; none is accepted")
+	}
+
 	keys, err := v.keys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("cwt: cannot fetch COSE Key Set: %w", err)
 	}
 
-	kid, _ := msg.Headers.Protected[cose.HeaderLabelKeyID].([]byte)
-	if kid == nil {
-		// Try unprotected header as a fallback.
-		kid, _ = msg.Headers.Unprotected[cose.HeaderLabelKeyID].([]byte)
-	}
-
-	verifierFound := false
+	verifyErr := errors.New("no usable COSE key has the token's kid")
 	for _, k := range keys {
-		if len(kid) > 0 && !bytesEqual(k.kid, kid) {
-			continue
-		}
-		if v.cfg.Algorithm != "" && k.name != v.cfg.Algorithm {
-			continue
-		}
-		// An ML-DSA-87 token names its key in the protected header and has
-		// nothing in the unprotected one.
-		if k.name == algorithmMLDSA87 && (len(kid) == 0 || len(msg.Headers.Unprotected) > 0) {
+		if !bytes.Equal(k.kid, kid) || (v.cfg.Algorithm != "" && k.name != v.cfg.Algorithm) {
 			continue
 		}
 		// Verify also refuses a token whose protected alg isn't the key's.
-		if err := msg.Verify(nil, k.verifier); err == nil {
-			verifierFound = true
-			break
+		if err := msg.Verify(nil, k.verifier); err != nil {
+			verifyErr = fmt.Errorf("signature does not verify: %w", err)
+			continue
 		}
+		verifyErr = nil
+		break
 	}
-	if !verifierFound {
-		return nil, errors.New("cwt: signature does not verify against any cached COSE key")
+	if verifyErr != nil {
+		return nil, fmt.Errorf("cwt: cannot verify the token: %w", verifyErr)
 	}
 
 	claims, err := decodeCWTClaims(msg.Payload)
@@ -295,6 +311,7 @@ func (v *CWTVerifier) VerifyCWTSubjectToken(ctx context.Context, subjectToken st
 }
 
 // validateStandardClaims enforces iss / aud / exp / nbf per RFC 8392 §3.
+// exp is required: a token without one would never stop being accepted.
 func (v *CWTVerifier) validateStandardClaims(c map[string]any) error {
 	if iss, _ := c["iss"].(string); iss != v.cfg.Issuer {
 		return fmt.Errorf("cwt: iss mismatch (got %q, want %q)", iss, v.cfg.Issuer)
@@ -302,56 +319,81 @@ func (v *CWTVerifier) validateStandardClaims(c map[string]any) error {
 	if !audienceContains(c["aud"], v.cfg.Audience) {
 		return fmt.Errorf("cwt: aud does not contain %q", v.cfg.Audience)
 	}
-	now := time.Now().Unix()
-	if exp, ok := claimInt64(c["exp"]); ok && now >= exp {
+	now := float64(time.Now().Unix())
+	exp, ok := numericDate(c["exp"])
+	if !ok {
+		return errors.New("cwt: token has no numeric exp")
+	}
+	if now >= exp {
 		return errors.New("cwt: token expired")
 	}
-	if nbf, ok := claimInt64(c["nbf"]); ok && now < nbf {
-		return errors.New("cwt: token not yet valid")
+	if raw, present := c["nbf"]; present {
+		nbf, numeric := numericDate(raw)
+		if !numeric {
+			return errors.New("cwt: nbf is not numeric")
+		}
+		if now < nbf {
+			return errors.New("cwt: token not yet valid")
+		}
 	}
 	return nil
 }
 
-// keys returns the currently cached COSE Key Set, refreshing it from
-// cose_keys_url if the cache is stale or empty.
+// keys returns the cached COSE Key Set, refreshing it from cose_keys_url if it
+// is stale or empty. The fetch is shared by the callers waiting for it, so one
+// that gives up doesn't abort it.
 func (v *CWTVerifier) keys(ctx context.Context) ([]coseVerificationKey, error) {
+	if set, ok := v.cachedKeys(); ok {
+		return set, nil
+	}
+	done := v.fetch.DoChan("", func() (any, error) {
+		return v.refreshKeys(context.WithoutCancel(ctx))
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-done:
+		set, _ := res.Val.([]coseVerificationKey)
+		return set, res.Err
+	}
+}
+
+// cachedKeys returns the cached set while it is fresh.
+func (v *CWTVerifier) cachedKeys() ([]coseVerificationKey, bool) {
 	v.mu.RLock()
-	if len(v.cachedSet) > 0 && time.Since(v.cachedAt) < v.cfg.CacheTTL {
-		defer v.mu.RUnlock()
-		return v.cachedSet, nil
+	defer v.mu.RUnlock()
+	fresh := len(v.cachedSet) > 0 && time.Since(v.cachedAt) < v.cfg.CacheTTL
+	return v.cachedSet, fresh
+}
+
+// refreshKeys fetches the key set and caches it. For keySetFetchBackoff after
+// a failure it returns that failure instead, so tokens can't make the verifier
+// hammer an IdP that is down. Only v.fetch calls it.
+func (v *CWTVerifier) refreshKeys(ctx context.Context) ([]coseVerificationKey, error) {
+	// A fetch may have finished since the caller looked.
+	if set, ok := v.cachedKeys(); ok {
+		return set, nil
 	}
+	v.mu.RLock()
+	failedAt, fetchErr := v.failedAt, v.fetchErr
 	v.mu.RUnlock()
+	if fetchErr != nil && time.Since(failedAt) < keySetFetchBackoff {
+		return nil, fetchErr
+	}
 
+	set, skipped, err := v.fetchKeySet(ctx)
 	v.mu.Lock()
-	defer v.mu.Unlock()
-	// Double-check after acquiring the write lock.
-	if len(v.cachedSet) > 0 && time.Since(v.cachedAt) < v.cfg.CacheTTL {
-		return v.cachedSet, nil
+	if err != nil {
+		v.failedAt, v.fetchErr = time.Now(), err
+	} else {
+		v.cachedSet, v.cachedAt = set, time.Now()
+		v.failedAt, v.fetchErr = time.Time{}, nil
+	}
+	v.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.COSEKeysURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/cose-key-set+cbor")
-	resp, err := v.cfg.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("cose key set fetch returned %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	set, err := decodeCOSEKeySet(body)
-	if err != nil {
-		return nil, err
-	}
-	v.cachedSet = set
-	v.cachedAt = time.Now()
 	if v.log != nil {
 		names := make([]string, 0, len(set))
 		for _, k := range set {
@@ -361,8 +403,42 @@ func (v *CWTVerifier) keys(ctx context.Context) ([]coseVerificationKey, error) {
 			slog.String("url", v.cfg.COSEKeysURL),
 			slog.Any("keys", names),
 		)
+		if len(skipped) > 0 {
+			v.log.WarnContext(ctx, "COSE key set entries skipped",
+				slog.String("url", v.cfg.COSEKeysURL),
+				slog.Any("entries", skipped),
+			)
+		}
 	}
 	return set, nil
+}
+
+// fetchKeySet reads and decodes the key set, within keySetFetchTimeout and
+// maxKeySetLen. It also returns why each skipped entry was.
+func (v *CWTVerifier) fetchKeySet(ctx context.Context) ([]coseVerificationKey, []string, error) {
+	ctx, cancel := context.WithTimeout(ctx, keySetFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.COSEKeysURL, nil) //nolint:gosec // G704: the URL is operator configuration
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Accept", "application/cose-key-set+cbor")
+	resp, err := v.cfg.HTTPClient.Do(req) //nolint:gosec // G704: as above
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, fmt.Errorf("cose key set fetch returned %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxKeySetLen+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(body) > maxKeySetLen {
+		return nil, nil, fmt.Errorf("cose key set is larger than %d bytes", maxKeySetLen)
+	}
+	return decodeCOSEKeySet(body)
 }
 
 // --- CWT claims decoding -----------------------------------------------------
@@ -611,95 +687,117 @@ func (m mldsa87Verifier) Verify(content, signature []byte) error {
 
 // decodeCOSEKeySet parses a COSE Key Set per RFC 9052 §7 — a CBOR array of
 // COSE_Keys. EC2 P-256 (ES256) and AKP ML-DSA-87 keys are returned; any other
-// or malformed entry is skipped.
-func decodeCOSEKeySet(payload []byte) ([]coseVerificationKey, error) {
-	var raw []map[int64]any
+// or malformed entry is skipped, and the second result says why.
+func decodeCOSEKeySet(payload []byte) ([]coseVerificationKey, []string, error) {
+	var raw []cbor.RawMessage
 	if err := cbor.Unmarshal(payload, &raw); err != nil {
-		return nil, fmt.Errorf("cbor decode COSE Key Set: %w", err)
+		return nil, nil, fmt.Errorf("cbor decode COSE Key Set: %w", err)
 	}
 	out := make([]coseVerificationKey, 0, len(raw))
-	for _, m := range raw {
-		var key coseVerificationKey
-		var ok bool
-		switch kty, _ := claimInt64(m[coseKeyLabelKty]); kty {
-		case coseKtyEC2:
-			key, ok = parseCOSEEC2Key(m)
-		case coseKtyAKP:
-			key, ok = parseCOSEAKPKey(m)
+	var skipped []string
+	for i, entry := range raw {
+		key, err := parseCOSEKey(entry)
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("entry %d: %v", i, err))
+			continue
 		}
-		if ok {
-			out = append(out, key)
-		}
+		out = append(out, key)
 	}
 	if len(out) == 0 {
-		return nil, errors.New("COSE Key Set contains no usable ES256 or ML-DSA-87 keys")
+		return nil, nil, fmt.Errorf("COSE Key Set contains no usable ES256 or ML-DSA-87 keys %q", skipped)
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
-// parseCOSEEC2Key reads an EC2 P-256 key. Its alg may be absent.
-func parseCOSEEC2Key(m map[int64]any) (coseVerificationKey, bool) {
+// parseCOSEKey reads one entry of the key set.
+func parseCOSEKey(entry []byte) (coseVerificationKey, error) {
+	var m map[int64]any
+	if err := cbor.Unmarshal(entry, &m); err != nil || m == nil {
+		return coseVerificationKey{}, errors.New("not a map with integer labels")
+	}
+	switch kty, _ := coseInt(m[coseKeyLabelKty]); kty {
+	case coseKtyEC2:
+		return parseCOSEEC2Key(m)
+	case coseKtyAKP:
+		return parseCOSEAKPKey(m)
+	default:
+		return coseVerificationKey{}, errors.New("kty is neither EC2 nor AKP")
+	}
+}
+
+// parseCOSEEC2Key reads an EC2 P-256 public key. Its alg may be absent.
+func parseCOSEEC2Key(m map[int64]any) (coseVerificationKey, error) {
+	if _, private := m[coseKeyLabelD]; private {
+		return coseVerificationKey{}, errors.New("EC2 key carries private key material")
+	}
+	kid, _ := m[coseKeyLabelKid].([]byte)
+	if len(kid) == 0 {
+		return coseVerificationKey{}, errors.New("EC2 key has no kid")
+	}
 	if v, present := m[coseKeyLabelAlg]; present {
-		if alg, ok := claimInt64(v); !ok || alg != int64(cose.AlgorithmES256) {
-			return coseVerificationKey{}, false
+		if alg, ok := coseInt(v); !ok || alg != int64(cose.AlgorithmES256) {
+			return coseVerificationKey{}, errors.New("EC2 key's alg is not ES256")
 		}
 	}
-	if crv, _ := claimInt64(m[coseKeyLabelCrv]); crv != coseCrvP256 {
-		return coseVerificationKey{}, false
+	if crv, _ := coseInt(m[coseKeyLabelCrv]); crv != coseCrvP256 {
+		return coseVerificationKey{}, errors.New("EC2 key's crv is not P-256")
 	}
 	x, _ := m[coseKeyLabelX].([]byte)
 	y, _ := m[coseKeyLabelY].([]byte)
 	if len(x) != p256CoordinateLen || len(y) != p256CoordinateLen {
-		return coseVerificationKey{}, false
+		return coseVerificationKey{}, fmt.Errorf("EC2 key has a coordinate that is not %d bytes", p256CoordinateLen)
 	}
-	const uncompressed = 0x04
-	point := append(append([]byte{uncompressed}, x...), y...)
-	// Refuses a point off the curve.
+	point := append(append([]byte{sec1Uncompressed}, x...), y...)
 	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
 	if err != nil {
-		return coseVerificationKey{}, false
+		return coseVerificationKey{}, errors.New("EC2 key's point is not on the curve")
 	}
 	verifier, err := cose.NewVerifier(cose.AlgorithmES256, public)
 	if err != nil {
-		return coseVerificationKey{}, false
+		return coseVerificationKey{}, fmt.Errorf("EC2 key: %w", err)
 	}
-	kid, _ := m[coseKeyLabelKid].([]byte)
-	return coseVerificationKey{kid: kid, name: algorithmES256, verifier: verifier}, true
+	return coseVerificationKey{kid: kid, name: algorithmES256, verifier: verifier}, nil
 }
 
 // parseCOSEAKPKey reads an ML-DSA-87 key: exactly kty, kid, alg and pub, so
 // an entry carrying a private key is never used.
-func parseCOSEAKPKey(m map[int64]any) (coseVerificationKey, bool) {
+func parseCOSEAKPKey(m map[int64]any) (coseVerificationKey, error) {
 	const members = 4
-	alg, _ := claimInt64(m[coseKeyLabelAlg])
-	kid, _ := m[coseKeyLabelKid].([]byte)
-	pub, _ := m[coseKeyLabelPub].([]byte)
-	if len(m) != members || alg != int64(coseAlgorithmMLDSA87) || len(kid) == 0 {
-		return coseVerificationKey{}, false
+	if alg, _ := coseInt(m[coseKeyLabelAlg]); alg != int64(coseAlgorithmMLDSA87) {
+		return coseVerificationKey{}, errors.New("AKP key's alg is not ML-DSA-87")
 	}
+	kid, _ := m[coseKeyLabelKid].([]byte)
+	if len(kid) != mldsaKidLen {
+		return coseVerificationKey{}, fmt.Errorf("AKP key's kid is not %d bytes", mldsaKidLen)
+	}
+	if len(m) != members {
+		return coseVerificationKey{}, errors.New("AKP key has members besides kty, kid, alg and pub")
+	}
+	pub, _ := m[coseKeyLabelPub].([]byte)
 	// Refuses any length but ML-DSA-87's 2,592 bytes.
 	key, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pub)
 	if err != nil {
-		return coseVerificationKey{}, false
+		return coseVerificationKey{}, fmt.Errorf("AKP key's pub: %w", err)
 	}
-	return coseVerificationKey{kid: kid, name: algorithmMLDSA87, verifier: mldsa87Verifier{key: key}}, true
+	return coseVerificationKey{kid: kid, name: algorithmMLDSA87, verifier: mldsa87Verifier{key: key}}, nil
 }
 
 // --- small helpers -----------------------------------------------------------
 
-func claimInt64(v any) (int64, bool) {
+// numericDate reads a decoded NumericDate claim (RFC 8392 §2): seconds since
+// 1970, possibly fractional. A negative one is refused: normalizeCBOR wraps an
+// integer past int64 to a negative.
+func numericDate(v any) (float64, bool) {
+	var f float64
 	switch x := v.(type) {
 	case int64:
-		return x, true
-	case uint64:
-		return int64(x), true
-	case int:
-		return int64(x), true
+		f = float64(x)
 	case float64:
-		return int64(x), true
+		f = x
 	default:
 		return 0, false
 	}
+	return f, f >= 0 && !math.IsInf(f, 1)
 }
 
 func audienceContains(claim any, want string) bool {
@@ -720,16 +818,4 @@ func audienceContains(claim any, want string) bool {
 		}
 	}
 	return false
-}
-
-func bytesEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
