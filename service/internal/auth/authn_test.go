@@ -802,6 +802,7 @@ func TestActorToken(t *testing.T) {
 				Issuer:      srv.URL,
 				Audience:    "test",
 				Policy:      policyCfg,
+				DPoPSkew:    time.Hour,
 			},
 		},
 		logger.CreateTestLogger(),
@@ -875,6 +876,32 @@ func TestActorToken(t *testing.T) {
 			assert.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, "user-1", recorded)
 		})
+	})
+
+	t.Run("so it is with a DPoP-bound bearer", func(t *testing.T) {
+		raw, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err)
+		key, err := jwk.FromRaw(raw)
+		require.NoError(t, err)
+		require.NoError(t, key.Set(jwk.AlgorithmKey, jwa.RS256))
+		public, err := key.PublicKey()
+		require.NoError(t, err)
+		thumbprint, err := public.Thumbprint(crypto.SHA256)
+		require.NoError(t, err)
+		bearer := mint("user-1", map[string]any{
+			"act": []any{map[string]any{"sub": "https://arks.test"}},
+			"cnf": map[string]any{"jkt": base64.RawURLEncoding.EncodeToString(thumbprint)},
+		})
+		proof := makeDPoPToken(t, dpopTestCase{
+			key: public, actualSigningKey: key, accessToken: []byte(bearer), alg: jwa.RS256,
+			typ: dpopJWTType, htm: http.MethodPost, htu: "/a/path", iat: time.Now(),
+		})
+
+		_, ctx, err := auth.checkToken(t.Context(), []string{"DPoP " + bearer},
+			receiverInfo{u: []string{"/a/path"}, m: []string{http.MethodPost}}, []string{proof}, []string{mint("https://arks.test", nil)})
+		require.NoError(t, err)
+		assert.Equal(t, "https://arks.test", ctxAuth.GetActorSubjectFromContext(ctx))
+		assert.Equal(t, "user-1", audit.GetAuditDataFromContext(ctx).ActorID)
 	})
 
 	t.Run("a bearer with no subject is rejected", func(t *testing.T) {
