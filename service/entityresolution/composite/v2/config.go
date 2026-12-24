@@ -91,7 +91,8 @@ type IssuerConfig struct {
 // SourceConfig configures one source and its capability.
 type SourceConfig struct {
 	ID string `mapstructure:"id"`
-	// Type is patreon-token, token-claims, purchase, own-account or fixed.
+	// Type is patreon-token, token-claims, purchase, own-account, fixed or
+	// moderator-review.
 	Type   string `mapstructure:"type"`
 	Issuer string `mapstructure:"issuer"`
 	// Grants are the attribute definition FQNs this source owns.
@@ -218,6 +219,10 @@ func (c Config) Validate() error {
 			return fmt.Errorf("constraints.publishing_status: %w", err)
 		}
 	}
+	if !c.Constraints.PublishingStatus.Enabled() &&
+		slices.ContainsFunc(c.Sources, func(sc SourceConfig) bool { return sc.Type == typeModeratorReview }) {
+		return errReviewNeedsArks
+	}
 	if c.PurchaseLookup.Enabled() {
 		if err := c.PurchaseLookup.Validate(); err != nil {
 			return err
@@ -316,6 +321,11 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 		}
 		for _, g := range sc.Grants {
 			def, _ := definitionKey(g)
+			// A moderator-review source grants read beside a definition's
+			// owner, for reported content; it owns only moderation.
+			if sc.Type == typeModeratorReview && def != moderationDefinition {
+				continue
+			}
 			if other, taken := owners[def]; taken && other != sc.ID {
 				return fmt.Errorf("definition %s is listed by sources %q and %q: one source owns a definition", def, other, sc.ID)
 			}
@@ -327,7 +337,7 @@ func validateSources(sources []SourceConfig, issuers map[string]bool) error {
 
 func (sc SourceConfig) validate(issuers map[string]bool) error {
 	switch sc.Type {
-	case typePatreonToken, typeTokenClaims, typePurchase, typeOwnAccount, typeFixed:
+	case typePatreonToken, typeTokenClaims, typePurchase, typeOwnAccount, typeFixed, typeModeratorReview:
 	case removedTypeDeviceClass:
 		return fmt.Errorf("type %q was removed: devices never grant; %s", sc.Type, movedToDeviceRules)
 	default:
@@ -388,6 +398,8 @@ func (sc SourceConfig) validate(issuers map[string]bool) error {
 		return sc.validateOwnAccount("own-account")
 	case typeFixed:
 		return sc.validateFixed(owned)
+	case typeModeratorReview:
+		return sc.validateReview(owned)
 	}
 	return nil
 }

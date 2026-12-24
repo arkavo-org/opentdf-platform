@@ -998,7 +998,7 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 
 		// The policy is now the one this KAO is bound to: apply the release
 		// checks to it before the access decision.
-		if reason, err := p.checkReleasable(policy); err != nil {
+		if reason, err := p.checkReleasable(policy, policyBinding); err != nil {
 			p.Logger.WarnContext(
 				ctx, "rewrap refused for policy",
 				slog.String("kao_id", kao.GetKeyAccessObjectId()),

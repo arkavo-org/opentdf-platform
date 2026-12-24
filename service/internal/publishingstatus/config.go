@@ -1,5 +1,6 @@
-// Package publishingstatus asks arks whether an account is suspended from
-// publishing. The composite entity resolver's constraints.publishing_status
+// Package publishingstatus asks arks for moderation state: whether an account
+// is suspended from publishing, and which attribute values a moderator is
+// reviewing a report on (reviews.go). The composite entity resolver's constraints.publishing_status
 // consults it and withholds only the account's
 // https://patreon.arkavo.com/attr/arkavo-creator grants on a suspension or any
 // unclear answer. Contract: arks GET /moderation/v1/suspensions/{sub}.

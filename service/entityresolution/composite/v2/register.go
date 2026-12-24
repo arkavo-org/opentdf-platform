@@ -87,11 +87,26 @@ func Register(in config.ServiceConfig, log *logger.Logger) (*Service, error) {
 		}
 		lookup = client
 	}
+	// One client for arks: the suspension constraint and the moderator-review
+	// source share its connection settings and service token.
+	var arks *publishingstatus.Client
+	if cfg.Constraints.PublishingStatus.Enabled() {
+		if arks, err = publishingstatus.New(cfg.Constraints.PublishingStatus); err != nil {
+			return nil, fmt.Errorf("constraints.publishing_status: %w", err)
+		}
+	}
 	sources := make([]configuredSource, 0, len(cfg.Sources))
 	for _, sc := range cfg.Sources {
 		if sc.Type == typePurchase {
 			// Built here, not by a factory: it takes the lookup client.
 			sources = append(sources, configuredSource{id: sc.ID, propsKey: sc.PropertiesKey, cap: newCapability(sc), src: newPurchaseSource(purchaseDefinition, lookup)})
+			continue
+		}
+		if sc.Type == typeModeratorReview {
+			if arks == nil {
+				return nil, fmt.Errorf("source %q: %w", sc.ID, errReviewNeedsArks)
+			}
+			sources = append(sources, configuredSource{id: sc.ID, cap: newCapability(sc), src: newReviewSource(sc.Grants, arks, log)})
 			continue
 		}
 		build, ok := sourceFactories[sc.Type]
@@ -120,13 +135,8 @@ func Register(in config.ServiceConfig, log *logger.Logger) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Assigned only from a successful New, for the same typed-nil reason.
-	if cfg.Constraints.PublishingStatus.Enabled() {
-		client, pErr := publishingstatus.New(cfg.Constraints.PublishingStatus)
-		if pErr != nil {
-			return nil, fmt.Errorf("constraints.publishing_status: %w", pErr)
-		}
-		svc.publishing = client
+	if arks != nil {
+		svc.publishing = arks
 	}
 	return svc, nil
 }

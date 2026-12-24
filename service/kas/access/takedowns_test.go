@@ -21,6 +21,7 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwt"
 	kaspb "github.com/opentdf/platform/protocol/go/kas"
 	otdf "github.com/opentdf/platform/sdk"
+	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/logger/audit"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
 	"github.com/stretchr/testify/assert"
@@ -32,18 +33,23 @@ import (
 type fakeTakedownStore struct {
 	mu    sync.Mutex
 	ids   []string
+	items []Takedown
 	err   error
 	scans atomic.Int32
 }
 
-func (f *fakeTakedownStore) ScanActive(context.Context) ([]string, error) {
+func (f *fakeTakedownStore) ScanActive(context.Context) ([]Takedown, error) {
 	f.scans.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
-	return append([]string(nil), f.ids...), nil
+	items := append([]Takedown(nil), f.items...)
+	for _, id := range f.ids {
+		items = append(items, Takedown{PolicyUUID: id})
+	}
+	return items, nil
 }
 
 func (f *fakeTakedownStore) set(ids []string, err error) {
@@ -72,7 +78,7 @@ func (c *fakeClock) advance(d time.Duration) {
 
 // checkErr is the error half of TakedownList.Check.
 func checkErr(list *TakedownList, policyUUID string) error {
-	_, err := list.Check(policyUUID)
+	_, err := list.Check(policyUUID, nil)
 	return err
 }
 
@@ -163,6 +169,35 @@ func TestTakedowns_V2SinglePolicy(t *testing.T) {
 		})
 		assertReleased(t, results, "p1", 1)
 	})
+}
+
+// A recording takedown refuses only the object whose verified binding it
+// lists: another recording under the same policy uuid keeps playing.
+func TestTakedowns_RecordingScope(t *testing.T) {
+	id := uuid.New()
+	reported, other := ordinaryPolicy(id), sameUUIDPolicy(id)
+	mac, err := generateHMACDigest(t.Context(), reported, []byte(plainKey), *logger.CreateTestLogger())
+	require.NoError(t, err)
+	p := takedownKAS(t)
+	store := &fakeTakedownStore{items: []Takedown{{PolicyUUID: id.String(), Recording: true, Bindings: [][]byte{bytes.Repeat([]byte{1}, 32), mac}}}}
+	p.takedowns = NewTakedownList(store, TakedownsConfig{Table: "t"}, p.Logger)
+	require.NoError(t, p.takedowns.Refresh(t.Context()))
+	raw := func(mac []byte) string { return base64.StdEncoding.EncodeToString(mac) }
+	for name, encode := range map[string]func([]byte) string{"hex": legacyHexBinding, "raw": raw} {
+		t.Run(name, func(t *testing.T) {
+			results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+				requestWithBinding(t, reported, "p-reported", encode, "kao-1"),
+				requestWithBinding(t, other, "p-other", encode, "kao-2"),
+			})
+			assertRefused(t, results, "p-reported", 1, connect.CodePermissionDenied, errWordContentRemoved)
+			assertReleased(t, results, "p-other", 1)
+		})
+	}
+}
+
+// sameUUIDPolicy is another policy with id: same uuid, other content.
+func sameUUIDPolicy(id uuid.UUID) []byte {
+	return policyJSONBody(`{"uuid":"` + id.String() + `","body":{"dataAttributes":[{"attribute":"https://example.com/attr/A/value/1"}],"dissem":[]}}`)
 }
 
 func TestTakedowns_V2MixedBulk(t *testing.T) {
@@ -285,7 +320,7 @@ func TestTakedowns_StartAndStop(t *testing.T) {
 // blockingTakedownStore holds every scan until its context ends.
 type blockingTakedownStore struct{ started chan struct{} }
 
-func (b *blockingTakedownStore) ScanActive(ctx context.Context) ([]string, error) {
+func (b *blockingTakedownStore) ScanActive(ctx context.Context) ([]Takedown, error) {
 	select {
 	case b.started <- struct{}{}:
 	default:
@@ -517,15 +552,15 @@ func TestDynamoTakedownStore_ScanRequest(t *testing.T) {
 	store := &dynamoTakedownStore{client: scan, table: "prod-moderation-takedowns"}
 	ids, err := store.ScanActive(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, []string{a, b, ""}, ids)
+	assert.Equal(t, []Takedown{{PolicyUUID: a}, {PolicyUUID: b}, {}}, ids)
 
 	require.Len(t, scan.inputs, 2)
 	for i, in := range scan.inputs {
 		assert.Equal(t, "prod-moderation-takedowns", aws.ToString(in.TableName))
 		assert.Equal(t, types.SelectSpecificAttributes, in.Select)
-		assert.Equal(t, "policyUuid, #st", aws.ToString(in.ProjectionExpression))
+		assert.Equal(t, "policyUuid, #st, #sc, policyBindings", aws.ToString(in.ProjectionExpression))
 		assert.Equal(t, "#st = :st", aws.ToString(in.FilterExpression))
-		assert.Equal(t, map[string]string{"#st": "state"}, in.ExpressionAttributeNames)
+		assert.Equal(t, map[string]string{"#st": "state", "#sc": "scope"}, in.ExpressionAttributeNames)
 		require.Len(t, in.ExpressionAttributeValues, 1)
 		st, ok := in.ExpressionAttributeValues[":st"].(*types.AttributeValueMemberS)
 		require.True(t, ok)
@@ -537,6 +572,45 @@ func TestDynamoTakedownStore_ScanRequest(t *testing.T) {
 		} else {
 			assert.Equal(t, lastKey, in.ExclusiveStartKey)
 		}
+	}
+}
+
+// A recording takedown is read only when every binding is well formed; any
+// doubt covers the whole uuid.
+func TestDynamoTakedownStore_RecordingScope(t *testing.T) {
+	good := bytes.Repeat([]byte{7}, 32)
+	str := func(s string) types.AttributeValue { return &types.AttributeValueMemberS{Value: s} }
+	list := func(v ...types.AttributeValue) types.AttributeValue { return &types.AttributeValueMemberL{Value: v} }
+	b64 := base64.StdEncoding.EncodeToString
+	for name, tc := range map[string]struct {
+		scope, bindings types.AttributeValue
+		recording       bool
+	}{
+		"recording":        {str("recording"), list(str(b64(good))), true},
+		"no scope":         {nil, list(str(b64(good))), false},
+		"all":              {str("all"), list(str(b64(good))), false},
+		"unknown scope":    {str("Recording"), list(str(b64(good))), false},
+		"no bindings":      {str("recording"), nil, false},
+		"empty bindings":   {str("recording"), list(), false},
+		"one malformed":    {str("recording"), list(str(b64(good)), str("!")), false},
+		"one short":        {str("recording"), list(str(b64(good)), str(b64(good[:31]))), false},
+		"one not a string": {str("recording"), list(str(b64(good)), &types.AttributeValueMemberN{Value: "1"}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := uuid.NewString()
+			it := item(id)
+			if tc.scope != nil {
+				it["scope"] = tc.scope
+			}
+			if tc.bindings != nil {
+				it["policyBindings"] = tc.bindings
+			}
+			got := takedownFromItem(it)
+			assert.Equal(t, id, got.PolicyUUID)
+			assert.Equal(t, tc.recording, got.Recording)
+			assert.True(t, got.covers(good))
+			assert.Equal(t, !tc.recording, got.covers(bytes.Repeat([]byte{8}, 32)))
+		})
 	}
 }
 

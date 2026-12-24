@@ -85,6 +85,8 @@ type Client struct {
 
 	mu    sync.Mutex
 	cache map[string]time.Time // sub -> expiry of a not-suspended answer
+
+	reviews reviewCache
 }
 
 // New validates cfg; an unconfigured (empty) Config fails validation too, so
@@ -242,42 +244,9 @@ func (c *Client) fetch(ctx context.Context, sub string) (answer, error) {
 }
 
 func (c *Client) fetchOnce(ctx context.Context, sub string, freshToken bool) (answer, error) {
-	token, err := c.minter.Token(ctx, freshToken)
-	if err != nil {
-		// servicetoken wraps a *url.Error, which carries the identity URL.
-		var ue *url.Error
-		if !errors.Is(err, servicetoken.ErrCredentialsRejected) && errors.As(err, &ue) {
-			err = fmt.Errorf("service token: %w", ue.Err)
-		}
-		return answer{}, err
-	}
-	endpoint := strings.TrimRight(c.cfg.URL, "/") + suspensionsPath + url.PathEscape(sub)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return answer{}, err
-	}
-	req.Header.Set("Authorization", bearerAuthPrefix+string(token))
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		// A *url.Error carries the URL; the subject is in it.
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return answer{}, fmt.Errorf("suspension read: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return answer{}, &httpStatusError{code: resp.StatusCode}
-	}
 	var a answer
-	dec := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes))
-	if err := dec.Decode(&a); err != nil {
-		return answer{}, &malformedError{why: "body does not decode"}
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return answer{}, &malformedError{why: "trailing data after the answer"}
+	if err := c.get(ctx, suspensionsPath+url.PathEscape(sub), "suspension read", freshToken, &a); err != nil {
+		return answer{}, err
 	}
 	if a.Suspended == nil {
 		return answer{}, &malformedError{why: "no boolean suspended"}
@@ -287,4 +256,46 @@ func (c *Client) fetchOnce(ctx context.Context, sub string, freshToken bool) (an
 		return answer{}, &malformedError{why: "subject differs from the one asked about"}
 	}
 	return a, nil
+}
+
+// get reads one JSON object from path at arks into out. what names the call
+// in errors, which never carry the URL.
+func (c *Client) get(ctx context.Context, path, what string, freshToken bool, out any) error {
+	token, err := c.minter.Token(ctx, freshToken)
+	if err != nil {
+		// servicetoken wraps a *url.Error, which carries the identity URL.
+		var ue *url.Error
+		if !errors.Is(err, servicetoken.ErrCredentialsRejected) && errors.As(err, &ue) {
+			err = fmt.Errorf("service token: %w", ue.Err)
+		}
+		return err
+	}
+	endpoint := strings.TrimRight(c.cfg.URL, "/") + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", bearerAuthPrefix+string(token))
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		// A *url.Error carries the URL, which may name a subject.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return &httpStatusError{code: resp.StatusCode}
+	}
+	dec := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes))
+	if err := dec.Decode(out); err != nil {
+		return &malformedError{why: "body does not decode"}
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return &malformedError{why: "trailing data after the answer"}
+	}
+	return nil
 }
