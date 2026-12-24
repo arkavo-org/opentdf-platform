@@ -89,6 +89,36 @@
       "notes": "Persons only. Definitions combine as AND, so sealers tag a TDF with either campaign, creator, purchase, or official — never more than one audience definition on the same item."
     },
     {
+      "fqn": "https://arkavo.net/attr/moderation",
+      "namespace": "arkavo.net",
+      "namespace_fqn": "https://arkavo.net",
+      "name": "moderation",
+      "rule": "anyOf",
+      "status": "active",
+      "description": "What is sent to Arkavo's moderators, such as the note of a report; read is granted to persons holding the moderator role.",
+      "dynamic": false,
+      "value_prefix": "https://arkavo.net/attr/moderation/value/",
+      "grantor": "composite-ers:moderator-review",
+      "actions": [
+        "read"
+      ],
+      "freshness": {
+        "route": "token-claim",
+        "source": "arkavo_roles in the person's verified identity token",
+        "refresh": "next token mint",
+        "expiry": "token exp",
+        "revocation_delay": "at most 1 hour (token lifetime)"
+      },
+      "values": [
+        {
+          "value": "report",
+          "fqn": "https://arkavo.net/attr/moderation/value/report",
+          "status": "active",
+          "description": "A report's note, sealed to the moderators."
+        }
+      ]
+    },
+    {
       "fqn": "https://arkavo.net/attr/official",
       "namespace": "arkavo.net",
       "namespace_fqn": "https://arkavo.net",
