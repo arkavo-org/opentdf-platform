@@ -955,7 +955,7 @@ func TestActorToken(t *testing.T) {
 					assert.Equal(t, "WARN", line["level"])
 					assert.Equal(t, "unauthenticated", line["msg"])
 					assert.Contains(t, line["error"], reason)
-					assert.Contains(t, line["route"], procedure)
+					assert.Equal(t, procedure, line["route"])
 					for _, secret := range []string{token, dpopBearer} {
 						assert.NotContains(t, buf.String(), secret[:12])
 						assert.NotContains(t, buf.String(), secret[len(secret)-12:])
@@ -965,25 +965,109 @@ func TestActorToken(t *testing.T) {
 		}
 	})
 
-	t.Run("a refusal quoting the request is logged bounded", func(t *testing.T) {
-		buf := &bytes.Buffer{}
-		logging := *auth
-		logging.logger = &logger.Logger{Logger: slog.New(slog.NewJSONHandler(buf, nil))}
-		bearer := mint("user-1", map[string]any{"cnf": map[string]any{"jkt": "thumbprint"}})
-		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	newDPoPKey := func(t *testing.T) (jwk.Key, jwk.Key) {
+		t.Helper()
+		raw, err := rsa.GenerateKey(rand.Reader, 2048)
 		require.NoError(t, err)
-		key, err := jwk.FromRaw(rsaKey)
+		key, err := jwk.FromRaw(raw)
 		require.NoError(t, err)
 		require.NoError(t, key.Set(jwk.AlgorithmKey, jwa.RS256))
 		public, err := key.PublicKey()
 		require.NoError(t, err)
+		return key, public
+	}
+	thumbprintOf := func(t *testing.T, key jwk.Key) string {
+		t.Helper()
+		sum, err := key.Thumbprint(crypto.SHA256)
+		require.NoError(t, err)
+		return base64.RawURLEncoding.EncodeToString(sum)
+	}
+	// logged gives a copy of auth and what it logs.
+	logged := func() (*Authentication, *bytes.Buffer) {
+		buf := &bytes.Buffer{}
+		logging := *auth
+		logging.logger = &logger.Logger{Logger: slog.New(slog.NewJSONHandler(buf, nil))}
+		return &logging, buf
+	}
+
+	t.Run("a refusal logs the path, not the query, origin or host", func(t *testing.T) {
+		key, public := newDPoPKey(t)
+		bearer := mint("user-1", map[string]any{"cnf": map[string]any{"jkt": thumbprintOf(t, public)}})
+		proof := makeDPoPToken(t, dpopTestCase{
+			key: public, actualSigningKey: key, accessToken: []byte(bearer), alg: jwa.RS256,
+			typ: dpopJWTType, htm: http.MethodPost, htu: "https://other.example/?secret-htu", iat: time.Now(),
+		})
+		for name, headers := range map[string]http.Header{
+			"bad token":       {"Authorization": {"Bearer x"}},
+			"valid token":     {"Authorization": {"DPoP " + bearer}, "Dpop": {proof}},
+			"no proof at all": {"Authorization": {"DPoP " + bearer}},
+		} {
+			for _, origin := range []string{"", "%zz", "https://user:secret-pass@origin.example/?secret-origin"} {
+				t.Run(name+" "+origin, func(t *testing.T) {
+					logging, buf := logged()
+					req := httptest.NewRequest(http.MethodPost, "/thing?access_token=secret-query", nil)
+					req.Host = "secret-host.example"
+					req.Header = headers.Clone()
+					if origin != "" {
+						req.Header.Set("Origin", origin)
+					}
+					rec := httptest.NewRecorder()
+					logging.MuxHandler(http.NotFoundHandler()).ServeHTTP(rec, req)
+					assert.Equal(t, http.StatusUnauthorized, rec.Code)
+
+					var line map[string]any
+					require.NoError(t, json.Unmarshal(buf.Bytes(), &line), "want one line, got %q", buf.String())
+					assert.Equal(t, "/thing", line["route"])
+					assert.NotContains(t, buf.String(), "secret")
+					assert.NotContains(t, buf.String(), "origin.example")
+				})
+			}
+		}
+	})
+
+	t.Run("a refused proof's key is not identified", func(t *testing.T) {
+		_, bound := newDPoPKey(t)
+		key, public := newDPoPKey(t)
+		bearer := mint("user-1", map[string]any{"cnf": map[string]any{"jkt": thumbprintOf(t, bound)}})
+		proof := makeDPoPToken(t, dpopTestCase{
+			key: public, actualSigningKey: key, accessToken: []byte(bearer), alg: jwa.RS256,
+			typ: dpopJWTType, htm: http.MethodPost, htu: "/a/path", iat: time.Now(),
+		})
+		logging, buf := logged()
+		_, _, err := logging.checkToken(t.Context(), []string{"DPoP " + bearer},
+			receiverInfo{u: []string{"/a/path"}, m: []string{http.MethodPost}}, []string{proof}, nil)
+		require.ErrorContains(t, err, "didn't match the thumbprint")
+		assert.Contains(t, buf.String(), "didn't match the thumbprint")
+		assert.NotContains(t, buf.String(), thumbprintOf(t, bound))
+		assert.NotContains(t, buf.String(), thumbprintOf(t, public))
+	})
+
+	t.Run("a refused actor token is not logged", func(t *testing.T) {
+		for reason, actor := range map[string]string{
+			"invalid actor token":  "x" + mint("https://arks.test", nil),
+			"actor not authorized": mint("https://arks.test", nil),
+			"no subject":           mint("", nil),
+		} {
+			logging, buf := logged()
+			_, _, err := logging.checkToken(t.Context(), []string{"Bearer " + mint("user-1", nil)}, receiverInfo{}, nil, []string{actor})
+			require.ErrorContains(t, err, reason)
+			assert.Contains(t, buf.String(), reason)
+			assert.NotContains(t, buf.String(), actor[:12])
+			assert.NotContains(t, buf.String(), actor[len(actor)-12:])
+		}
+	})
+
+	t.Run("a refusal quoting the request is logged bounded", func(t *testing.T) {
+		key, public := newDPoPKey(t)
+		bearer := mint("user-1", map[string]any{"cnf": map[string]any{"jkt": "thumbprint"}})
 		long := strings.Repeat("x", 100_000)
 		proof := makeDPoPToken(t, dpopTestCase{
 			key: public, actualSigningKey: key, accessToken: []byte(bearer), alg: jwa.RS256,
 			typ: long, htm: http.MethodPost, htu: "/a/path", iat: time.Now(),
 		})
-		_, _, err = logging.checkToken(t.Context(), []string{"DPoP " + bearer},
-			receiverInfo{u: []string{"/" + long}, m: []string{http.MethodPost}}, []string{proof}, nil)
+		logging, buf := logged()
+		_, _, err := logging.checkToken(t.Context(), []string{"DPoP " + bearer},
+			receiverInfo{path: "/" + long}, []string{proof}, nil)
 		require.ErrorContains(t, err, "invalid typ")
 		assert.Contains(t, buf.String(), "invalid typ")
 		assert.Less(t, buf.Len(), 1024)

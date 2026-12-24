@@ -375,7 +375,8 @@ func (v *CWTVerifier) refreshKeysRecovering(ctx context.Context) (_ []coseVerifi
 			v.failedAt, v.fetchErr = time.Now(), err
 			v.mu.Unlock()
 			if v.log != nil {
-				v.log.ErrorContext(ctx, "panic while fetching the COSE key set",
+				// Not ctx: it names one caller, and the fetch is every caller's.
+				v.log.ErrorContext(context.Background(), "panic while fetching the COSE key set",
 					slog.String("panic", boundedText(fmt.Sprint(r), maxLoggedTextLen)),
 					slog.String("stack", boundedText(string(debug.Stack()), maxLoggedStackLen)),
 				)

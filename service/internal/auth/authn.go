@@ -187,6 +187,8 @@ type receiverInfo struct {
 	u []string
 	// Allowed HTTP methods of the request
 	m []string
+	// Path of the request, for the log: no query, origin or host
+	path string
 }
 
 func normalizeURL(o string, u *url.URL) string {
@@ -227,8 +229,9 @@ func (a Authentication) MuxHandler(handler http.Handler) http.Handler {
 			}
 		}
 		accessTok, ctx, err := a.checkToken(r.Context(), header, receiverInfo{
-			u: []string{normalizeURL(origin, r.URL)},
-			m: []string{r.Method},
+			u:    []string{normalizeURL(origin, r.URL)},
+			m:    []string{r.Method},
+			path: r.URL.Path,
 		}, dp, actorHdr)
 		if err != nil {
 			http.Error(w, "unauthenticated", http.StatusUnauthorized)
@@ -309,8 +312,9 @@ func (a Authentication) ConnectUnaryServerInterceptor() connect.UnaryInterceptor
 			log := a.logger
 
 			ri := receiverInfo{
-				u: []string{req.Spec().Procedure},
-				m: []string{http.MethodPost},
+				u:    []string{req.Spec().Procedure},
+				m:    []string{http.MethodPost},
+				path: req.Spec().Procedure,
 			}
 
 			// Interceptor Logic
@@ -474,7 +478,7 @@ func (a *Authentication) checkToken(ctx context.Context, authHeader []string, dp
 		// The route and some reasons quote the request, so both are bounded.
 		a.logger.WarnContext(ctx, "unauthenticated",
 			slog.String("error", boundedText(err.Error(), maxLoggedTextLen)),
-			slog.String("route", boundedText(strings.Join(dpopInfo.u, " "), maxLoggedTextLen)),
+			slog.String("route", boundedText(dpopInfo.path, maxLoggedTextLen)),
 		)
 		return nil, nil, err
 	}
@@ -735,7 +739,7 @@ func (a Authentication) validateDPoP(accessToken jwt.Token, acessTokenRaw string
 	}
 
 	if !slices.Contains(dpopInfo.u, htu) {
-		return nil, false, fmt.Errorf("incorrect `htu` claim in DPoP JWT; received [%v], but should match [%v]", htu, dpopInfo.u)
+		return nil, false, errors.New("incorrect `htu` claim in DPoP JWT") // the URLs may hold a query or credentials
 	}
 
 	ath, ok := dpopToken.Get("ath")
@@ -788,8 +792,9 @@ func (a Authentication) ipcReauthCheck(ctx context.Context, path string, header 
 
 			// Validate the token and create a JWT token
 			token, ctxWithJWK, err := a.checkToken(ctx, authHeader, receiverInfo{
-				u: []string{path},
-				m: []string{http.MethodPost},
+				u:    []string{path},
+				m:    []string{http.MethodPost},
+				path: path,
 			}, header["Dpop"], header["X-Actor-Token"])
 			if err != nil {
 				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthenticated"))
