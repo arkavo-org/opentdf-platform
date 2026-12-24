@@ -45,7 +45,17 @@ type Subject struct {
 type Query struct {
 	Action    string
 	Resources []string
+	// Route is how the subject's verified token arrived, for logs only: a
+	// RouteToken or RouteChain, empty for a subject without one.
+	Route string
 }
+
+const (
+	// RouteToken is a token given as the entity identifier (KAS, licences).
+	RouteToken = "token"
+	// RouteChain is a token a PEP put in an entity chain.
+	RouteChain = "chain"
+)
 
 // Grant is one attribute value FQN a subject may act on. A zero ExpiresAt
 // means the evidence expiry applies.

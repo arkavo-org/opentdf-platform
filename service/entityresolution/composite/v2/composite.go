@@ -22,6 +22,7 @@ import (
 	"github.com/opentdf/platform/service/internal/agentstatus"
 	"github.com/opentdf/platform/service/internal/auth"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
 	"github.com/opentdf/platform/service/logger"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
@@ -132,7 +133,7 @@ func (s *Service) CreateEntityChainsFromTokens(
 ) (*connect.Response[entityresolutionV2.CreateEntityChainsFromTokensResponse], error) {
 	ctx, span := s.Start(ctx, "CreateEntityChainsFromTokens")
 	defer span.End()
-	q := source.Query{Action: req.Msg.GetAction(), Resources: requestedFQNs(req.Msg.GetResources())}
+	q := source.Query{Action: req.Msg.GetAction(), Resources: requestedFQNs(req.Msg.GetResources()), Route: source.RouteToken}
 	chains := make([]*entity.EntityChain, 0, len(req.Msg.GetTokens()))
 	for _, tok := range req.Msg.GetTokens() {
 		subject, err := s.subjectEntity(s.resolveToken(ctx, tok.GetJwt(), q))
@@ -156,6 +157,11 @@ func (s *Service) CreateEntityChainsFromTokens(
 //     with no grants, which denies every decision while the person's
 //     entitlements still list its grants, so such a request is refused
 //     before anything is resolved.
+//   - A claims entity carrying arkavo_subject_token is the person the token
+//     names, judged by the token's signature alone, whoever the caller (see
+//     subjectTokenEntity). A token that is not a verified person's grants
+//     nothing, and the claims beside it are never read. In an environment
+//     entity, which the PDP does not decide, the request is refused.
 //   - Any other claims entity is a PEP's assertion. It counts only from a
 //     client ID on claims_chain_peps, and only pep_assertable sources read
 //     it.
@@ -182,7 +188,16 @@ func (s *Service) ResolveEntities(
 		)
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("composite: entity ID %q is used by two entities", dup))
 	}
-	if id, category := misplacedDeviceToken(req.Msg.GetEntities(), ids); id != "" {
+	if id, category := misplacedToken(req.Msg.GetEntities(), ids, chaindevice.SubjectTokenClaim, true); id != "" {
+		s.logger.WarnContext(
+			ctx, "composite: a subject token in an environment entity; the request is refused",
+			slog.String("entity_id", id),
+			slog.String("category", category.String()),
+		)
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("composite: entity %q carries %s but is an environment entity", id, chaindevice.SubjectTokenClaim))
+	}
+	if id, category := misplacedToken(req.Msg.GetEntities(), ids, chaindevice.TokenClaim, false); id != "" {
 		s.logger.WarnContext(
 			ctx, "composite: a device token in an entity that is not an environment entity; the request is refused",
 			slog.String("entity_id", id),
@@ -256,20 +271,20 @@ func entityIDs(entities []*entity.Entity) ([]string, string) {
 	return ids, ""
 }
 
-// misplacedDeviceToken returns the ID, as entityIDs names it, and the
-// category of the first entity that carries chaindevice.TokenClaim in its
-// claims but is not an environment entity, whatever else it carries, or "".
-// Claims that do not unpack are left to resolveEntity to refuse.
-func misplacedDeviceToken(entities []*entity.Entity, ids []string) (string, entity.Entity_Category) {
+// misplacedToken returns the ID, as entityIDs names it, and the category of
+// the first entity that carries claim in its claims, whatever else it carries,
+// and is an environment entity (inEnvironment) or is not one (otherwise), or
+// "". Claims that do not unpack are left to resolveEntity to refuse.
+func misplacedToken(entities []*entity.Entity, ids []string, claim string, inEnvironment bool) (string, entity.Entity_Category) {
 	for i, e := range entities {
-		if e.GetCategory() == entity.Entity_CATEGORY_ENVIRONMENT || e.GetClaims() == nil {
+		if (e.GetCategory() == entity.Entity_CATEGORY_ENVIRONMENT) != inEnvironment || e.GetClaims() == nil {
 			continue
 		}
 		var st structpb.Struct
 		if err := e.GetClaims().UnmarshalTo(&st); err != nil {
 			continue
 		}
-		if _, carried := st.GetFields()[chaindevice.TokenClaim]; carried {
+		if _, carried := st.GetFields()[claim]; carried {
 			return ids[i], e.GetCategory()
 		}
 	}
@@ -361,7 +376,8 @@ func (s *Service) verifyToken(ctx context.Context, raw string) (map[string]any, 
 	iss, _ := unverified["iss"].(string)
 	verifier := s.verifiers[iss]
 	if verifier == nil {
-		return nil, time.Time{}, fmt.Errorf("issuer %q is not configured", iss)
+		// Unverified text: bounded, since it is logged.
+		return nil, time.Time{}, fmt.Errorf("issuer %.128q is not configured", iss)
 	}
 	claims, err := verifier.VerifyCWTClaims(ctx, raw)
 	if err != nil {
@@ -406,6 +422,9 @@ func (s *Service) resolveEntity(ctx context.Context, id string, e *entity.Entity
 		ev, device := s.deviceTokenEntity(ctx, id, token)
 		return ev, device, nil
 	}
+	if token, carried := claims[chaindevice.SubjectTokenClaim]; carried {
+		return s.subjectTokenEntity(ctx, id, token, q), nil, nil
+	}
 	clientID, allowlisted := callerClientID(ctx, s.peps)
 	if !allowlisted {
 		s.logger.WarnContext(
@@ -434,6 +453,7 @@ func (s *Service) openSealed(ctx context.Context, id string, sealed any) evidenc
 	if isString {
 		ev, err := openEvidence(s.sealKeys, str, s.now())
 		if err == nil {
+			ev.verified = true
 			return ev
 		}
 		s.logSealRefusal(ctx, id, err)
@@ -653,7 +673,8 @@ func callerClientID(ctx context.Context, peps map[string]bool) (string, bool) {
 // under chaindevice.PropKey, which only the composite writes: properties
 // under that key are dropped (Validate refuses it as a properties_key, but
 // evidence sealed under an older config could carry it). Nothing else of the
-// entity counts.
+// entity counts. A subject whose token was verified is named under
+// chainsubject.PropKey, reserved the same way.
 func representation(id string, ev evidence, device *chaindevice.Device) (*entityresolutionV2.EntityRepresentation, error) {
 	rep := &entityresolutionV2.EntityRepresentation{OriginalId: id}
 	for _, g := range ev.Grants {
@@ -664,13 +685,18 @@ func representation(id string, ev evidence, device *chaindevice.Device) (*entity
 	}
 	props := make(map[string]any, len(ev.Props)+1)
 	for key, p := range ev.Props {
-		if key == chaindevice.PropKey || key == denyreason.PropKey {
+		if key == chaindevice.PropKey || key == denyreason.PropKey || key == chainsubject.PropKey {
 			continue
 		}
 		props[key] = p
 	}
 	if device != nil {
 		props[chaindevice.PropKey] = device.Props()
+	}
+	if ev.verified && ev.Sub != "" {
+		props[chainsubject.PropKey] = chainsubject.Subject{
+			ActorID: subjectEphemeralID(ev.Sub), Sub: ev.Sub, AccountID: ev.AccountID, Issuer: ev.Iss,
+		}.Props()
 	}
 	if ev.Notes != nil {
 		props[denyreason.PropKey] = ev.Notes.Props()

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,7 +89,18 @@ func TestLookup_YesIsCachedNeverPastExpiry(t *testing.T) {
 	until, err = c.Lookup(t.Context(), buyer, creator)
 	require.NoError(t, err)
 	assert.Equal(t, 2, f.lookups, "asked again at expires_at")
-	assert.Equal(t, now.Add(5*time.Second), until, "a long purchase is held for cache_ttl only")
+	assert.Equal(t, now.Add(7*time.Second), until, "a long purchase grants for cache_ttl plus the margin")
+
+	// Reused to the last moment of cache_ttl, the answer still has time to run.
+	now = now.Add(4999 * time.Millisecond)
+	until, err = c.Lookup(t.Context(), buyer, creator)
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.lookups, "cached")
+	assert.Greater(t, until.Sub(now), grantMargin)
+	now = now.Add(time.Millisecond)
+	_, err = c.Lookup(t.Context(), buyer, creator)
+	require.NoError(t, err)
+	assert.Equal(t, 3, f.lookups, "asked again after cache_ttl")
 }
 
 // A no is remembered for cache_ttl, so a non-buyer's reads don't each call
@@ -122,7 +134,7 @@ func TestLookup_CacheIsBounded(t *testing.T) {
 	f := &fakeIdentity{status: http.StatusNotFound}
 	c := newClient(t, f, &now)
 	for i := range maxCacheEntries {
-		c.store(fmt.Sprintf("b/%d", i), cached{until: now.Add(time.Minute), no: true}, now)
+		c.store(fmt.Sprintf("b/%d", i), cached{reuse: now.Add(time.Minute), no: true}, now)
 	}
 	for range 2 {
 		_, err := c.Lookup(t.Context(), buyer, creator)
@@ -233,6 +245,52 @@ func TestConfig_Validate(t *testing.T) {
 			c := ok
 			mutate(&c)
 			require.Error(t, c.Validate())
+		})
+	}
+}
+
+// A lookup that started earlier but answers later never replaces the newer
+// answer, even one that has lapsed.
+func TestLookup_SlowOlderAnswerIsNotKept(t *testing.T) {
+	for name, wait := range map[string]time.Duration{"live": 0, "lapsed": defaultCacheTTL} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Unix(1_800_000_000, 0)
+			var lookups atomic.Int32
+			arrived, release := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth/token" {
+					_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
+					return
+				}
+				if lookups.Add(1) == 1 {
+					close(arrived)
+					<-release
+					_, _ = fmt.Fprintf(w, `{"expires_at":%d}`, now.Unix()+3600)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound) // refunded meanwhile
+			}))
+			t.Cleanup(srv.Close)
+			c, err := New(Config{URL: srv.URL, ClientID: id, ClientSecret: secret})
+			require.NoError(t, err)
+			var offset atomic.Int64
+			c.now = func() time.Time { return now.Add(time.Duration(offset.Load())) }
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Lookup(t.Context(), buyer, creator)
+				done <- err
+			}()
+			<-arrived
+			_, err = c.Lookup(t.Context(), buyer, creator)
+			require.ErrorIs(t, err, ErrNoPurchase)
+			offset.Store(int64(wait))
+			_, _ = c.cached(buyer + "/" + creator)
+			close(release)
+			require.NoError(t, <-done)
+
+			_, err = c.Lookup(t.Context(), buyer, creator)
+			require.ErrorIs(t, err, ErrNoPurchase, "the older yes is not remembered")
 		})
 	}
 }

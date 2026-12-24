@@ -14,6 +14,7 @@ import (
 	entityresolutionV2 "github.com/opentdf/platform/protocol/go/entityresolution/v2"
 	ent "github.com/opentdf/platform/service/entity"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/pkg/config"
 	"github.com/opentdf/platform/service/pkg/serviceregistry"
@@ -94,7 +95,9 @@ func EntityResolution(_ context.Context,
 		// copy of one, or of a device token, never reaches the PDP.
 		delete(entityStruct.GetFields(), chaindevice.PropKey)
 		delete(entityStruct.GetFields(), chaindevice.TokenClaim)
+		delete(entityStruct.GetFields(), chaindevice.SubjectTokenClaim)
 		delete(entityStruct.GetFields(), denyreason.PropKey)
+		delete(entityStruct.GetFields(), chainsubject.PropKey)
 		// make sure the id field is populated
 		originialID := ident.GetEphemeralId()
 		if originialID == "" {

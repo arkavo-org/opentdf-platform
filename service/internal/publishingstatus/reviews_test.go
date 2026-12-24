@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,4 +75,63 @@ func TestOpenReviews_UnclearAnswersAreErrorsAndNotCached(t *testing.T) {
 		_, _, err := e.client.OpenReviews(t.Context())
 		require.Error(t, err)
 	}
+}
+
+// Any answer handed out, fresh or reused, still has a whole second to run, so
+// a grant that expires with it is never already over. A closed report's values
+// are gone at the first lookup after CacheTTL.
+func TestOpenReviews_AnswerAlwaysOutlivesTheGrantCheck(t *testing.T) {
+	for _, ttl := range []time.Duration{100 * time.Millisecond, time.Second, 5 * time.Second} {
+		t.Run(ttl.String(), func(t *testing.T) {
+			e := newEnv(t, func(c *Config) { c.CacheTTL = ttl })
+			now := time.Unix(1_000, 950_000_000)
+			e.client.now = func() time.Time { return now }
+			e.arks.handler = reviewsBody(`{"attributes":[{"fqn":"https://a.net/attr/b/value/c","reportId":"r"}]}`)
+			_, first, err := e.client.OpenReviews(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, now.Add(ttl+reviewGrantMargin), first)
+			for start := now; now.Before(start.Add(2 * ttl)); now = now.Add(ttl / 20) {
+				open, until, err := e.client.OpenReviews(t.Context())
+				require.NoError(t, err)
+				assert.Len(t, open, 1)
+				assert.GreaterOrEqual(t, until.Sub(now), time.Second, "at %s", now)
+			}
+			e.arks.handler = reviewsBody(`{"attributes":[]}`)
+			now = now.Add(ttl)
+			open, _, err := e.client.OpenReviews(t.Context())
+			require.NoError(t, err)
+			assert.Empty(t, open, "the report was closed")
+		})
+	}
+}
+
+// A lookup that started earlier but answers later never replaces the newer
+// answer.
+func TestOpenReviews_SlowOlderAnswerIsNotKept(t *testing.T) {
+	e := newEnv(t, nil)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	e.arks.handler = func(w http.ResponseWriter, _ *http.Request, n int) {
+		if n == 1 {
+			close(arrived)
+			<-release
+			_, _ = w.Write([]byte(`{"attributes":[{"fqn":"https://a.net/attr/b/value/c","reportId":"r"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"attributes":[]}`))
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := e.client.OpenReviews(t.Context())
+		done <- err
+	}()
+	<-arrived
+	open, _, err := e.client.OpenReviews(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, open)
+	close(release)
+	require.NoError(t, <-done)
+	open, _, err = e.client.OpenReviews(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, open, "the newer answer stays")
+	assert.Equal(t, 2, e.arks.count())
 }

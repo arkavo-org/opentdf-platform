@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/internal/denyreason"
 
 	"connectrpc.com/connect"
@@ -71,8 +72,8 @@ func TestResolve_SealedEvidenceBecomesRepresentation(t *testing.T) {
 	}, entitlements(rep))
 	require.Len(t, rep.GetAdditionalProps(), 1)
 	props := rep.GetAdditionalProps()[0].AsMap()
-	assert.Equal(t, []string{denyreason.PropKey, "patreon"}, slices.Sorted(maps.Keys(props)),
-		"the sources' properties, under their keys, and the person's deny-reason notes; never the sealed claim")
+	assert.Equal(t, []string{denyreason.PropKey, chainsubject.PropKey, "patreon"}, slices.Sorted(maps.Keys(props)),
+		"the sources' properties, under their keys, the person's deny-reason notes and who they are; never the sealed claim")
 	assert.Empty(t, patreonView(t, rep)["campaign_ids"], "the creator backs no campaign; role adds none")
 }
 

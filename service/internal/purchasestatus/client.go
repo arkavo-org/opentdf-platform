@@ -47,12 +47,21 @@ type Client struct {
 
 	mu    sync.Mutex
 	cache map[string]cached // buyer + "/" + creator
+	asked uint64            // numbers the lookups in the order they started
 }
 
-// cached is one remembered answer: a yes until until, or a no until until.
+// grantMargin is how long a yes outlives its last reuse. The resolver judges
+// a grant's expiry to the whole second, a moment after the lookup, so an
+// answer handed out just before its own end would grant nothing.
+const grantMargin = 2 * time.Second
+
+// cached is one remembered answer, given again before reuse: a no, or a yes
+// that grants until until.
 type cached struct {
+	reuse time.Time
 	until time.Time
 	no    bool
+	asked uint64 // the lookup it came from
 }
 
 // New validates cfg. The service CWT is minted on first use.
@@ -96,8 +105,9 @@ func (c *Client) LogValue() slog.Value {
 }
 
 // Lookup returns until when buyer may read creator's sold content: the
-// earlier of identity's expires_at and now plus CacheTTL, so a grant built on
-// it lapses as soon as the answer would be asked again. Every other outcome,
+// earlier of identity's expires_at and CacheTTL plus grantMargin from when
+// identity answered, so a grant built on it lapses soon after the answer would
+// be asked again. Every other outcome,
 // ErrNoPurchase included, is an error and grants nothing.
 func (c *Client) Lookup(ctx context.Context, buyer, creator string) (time.Time, error) {
 	if buyer == "" || creator == "" {
@@ -113,20 +123,24 @@ func (c *Client) Lookup(ctx context.Context, buyer, creator string) (time.Time, 
 		}
 		return hit.until, nil
 	}
+	c.mu.Lock()
+	c.asked++
+	asked := c.asked
+	c.mu.Unlock()
 	expires, err := c.fetch(ctx, buyer, creator)
 	now := c.now()
 	if errors.Is(err, ErrNoPurchase) || (err == nil && !expires.After(now)) {
-		c.store(key, cached{until: now.Add(c.cacheTTL), no: true}, now)
+		c.store(key, cached{reuse: now.Add(c.cacheTTL), no: true, asked: asked}, now)
 		return time.Time{}, ErrNoPurchase
 	}
 	if err != nil {
 		return time.Time{}, err
 	}
-	until := now.Add(c.cacheTTL)
+	until := now.Add(c.cacheTTL + grantMargin)
 	if expires.Before(until) {
 		until = expires
 	}
-	c.store(key, cached{until: until}, now)
+	c.store(key, cached{reuse: until.Add(-grantMargin), until: until, asked: asked}, now)
 	return until, nil
 }
 
@@ -134,27 +148,26 @@ func (c *Client) cached(key string) (cached, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	hit, ok := c.cache[key]
-	if !ok {
-		return cached{}, false
-	}
-	if !c.now().Before(hit.until) {
-		delete(c.cache, key)
+	// A lapsed answer stays for store to compare with, until the sweep.
+	if !ok || !c.now().Before(hit.reuse) {
 		return cached{}, false
 	}
 	return hit, true
 }
 
+// store keeps answer, unless a lookup that started later has already answered.
 func (c *Client) store(key string, answer cached, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.cache) >= sweepThreshold {
 		for k, a := range c.cache {
-			if !now.Before(a.until) {
+			if !now.Before(a.reuse) {
 				delete(c.cache, k)
 			}
 		}
 	}
-	if _, ok := c.cache[key]; !ok && len(c.cache) >= maxCacheEntries {
+	prev, ok := c.cache[key]
+	if (ok && prev.asked > answer.asked) || (!ok && len(c.cache) >= maxCacheEntries) {
 		return
 	}
 	c.cache[key] = answer

@@ -10,8 +10,8 @@
 // from the representation, never from the entity the caller sent, and applies
 // Rules.Keeps to the person's grants. Only the composite writes a marker: a
 // resolver that copies the caller's claims into a representation (the claims
-// and multi-strategy resolvers) drops PropKey and TokenClaim from them, so a
-// caller cannot forge one.
+// and multi-strategy resolvers) drops PropKey, TokenClaim and
+// SubjectTokenClaim from them, so a caller cannot forge one.
 package chaindevice
 
 import (
@@ -28,6 +28,9 @@ const (
 	// TokenClaim is the claim of an environment claims entity that carries the
 	// raw device token. It is reserved too.
 	TokenClaim = "arkavo_device_token" //nolint:gosec // G101: the name of a claim, not a credential
+	// SubjectTokenClaim is the claim of a subject claims entity that carries the
+	// raw token of the person the chain is about. It is reserved too.
+	SubjectTokenClaim = "arkavo_subject_token" //nolint:gosec // G101: the name of a claim, not a credential
 	// KindDevice is the kind of a device marker.
 	KindDevice = "device"
 

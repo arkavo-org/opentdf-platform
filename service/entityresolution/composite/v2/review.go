@@ -77,6 +77,7 @@ func (s *reviewSource) Resolve(ctx context.Context, subject source.Subject, q so
 		res.Unanswered = wanted
 		return res, nil
 	}
+	clientID, _ := callerClientID(ctx, nil)
 	for _, fqn := range wanted {
 		report, ok := open[fqn]
 		if !ok {
@@ -88,6 +89,8 @@ func (s *reviewSource) Resolve(ctx context.Context, subject source.Subject, q so
 			slog.String("account_id", subject.AccountID),
 			slog.String("fqn", fqn),
 			slog.String("report_id", report),
+			slog.String("client_id", clientID),
+			slog.String("route", q.Route),
 		)
 	}
 	return res, nil

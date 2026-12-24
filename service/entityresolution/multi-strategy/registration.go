@@ -15,6 +15,7 @@ import (
 	"github.com/opentdf/platform/protocol/go/entityresolution"
 	"github.com/opentdf/platform/service/entityresolution/multi-strategy/types"
 	"github.com/opentdf/platform/service/internal/chaindevice"
+	"github.com/opentdf/platform/service/internal/chainsubject"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/pkg/serviceregistry"
 	"go.opentelemetry.io/otel/trace"
@@ -433,7 +434,9 @@ func RepresentationData(result *types.EntityResult) map[string]interface{} {
 	}
 	delete(resultData, chaindevice.PropKey)
 	delete(resultData, chaindevice.TokenClaim)
+	delete(resultData, chaindevice.SubjectTokenClaim)
 	delete(resultData, denyreason.PropKey)
+	delete(resultData, chainsubject.PropKey)
 
 	// Add metadata with "metadata_" prefix
 	for metaKey, metaValue := range result.Metadata {
