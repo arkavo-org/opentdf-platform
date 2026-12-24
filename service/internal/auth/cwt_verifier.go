@@ -95,6 +95,9 @@ const (
 	// mldsaKidLen is an ML-DSA-87 key's kid length: a SHA-256 thumbprint.
 	mldsaKidLen = 32
 
+	// maxSkippedReported is how many unusable key-set entries are described.
+	maxSkippedReported = 8
+
 	// coseAlgorithmMLDSA87 is ML-DSA-87 (RFC 9964), which go-cose doesn't name.
 	coseAlgorithmMLDSA87 = cose.Algorithm(-50)
 )
@@ -347,7 +350,7 @@ func (v *CWTVerifier) keys(ctx context.Context) ([]coseVerificationKey, error) {
 		return set, nil
 	}
 	done := v.fetch.DoChan("", func() (any, error) {
-		return v.refreshKeys(context.WithoutCancel(ctx))
+		return v.refreshKeysRecovering(context.WithoutCancel(ctx))
 	})
 	select {
 	case <-ctx.Done():
@@ -356,6 +359,17 @@ func (v *CWTVerifier) keys(ctx context.Context) ([]coseVerificationKey, error) {
 		set, _ := res.Val.([]coseVerificationKey)
 		return set, res.Err
 	}
+}
+
+// refreshKeysRecovering is refreshKeys with a panic turned into an error: it
+// runs on its own goroutine, where a panic would end the process.
+func (v *CWTVerifier) refreshKeysRecovering(ctx context.Context) (_ []coseVerificationKey, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic while fetching the key set: %v", r)
+		}
+	}()
+	return v.refreshKeys(ctx)
 }
 
 // cachedKeys returns the cached set while it is fresh.
@@ -445,13 +459,15 @@ func (v *CWTVerifier) fetchKeySet(ctx context.Context) ([]coseVerificationKey, [
 
 // decodeCWTClaims parses a CBOR claims map (RFC 8392 §3) into a string-keyed
 // Go map suitable for downstream JWT serialization. Standard integer-label
-// claims are renamed to their JWT equivalents.
+// claims are renamed to their JWT equivalents, and win over a text claim that
+// has the same name.
 func decodeCWTClaims(payload []byte) (map[string]any, error) {
 	var generic map[any]any
 	if err := cbor.Unmarshal(payload, &generic); err != nil {
 		return nil, err
 	}
 	out := make(map[string]any, len(generic))
+	texts := make(map[string]any)
 	for k, v := range generic {
 		switch key := k.(type) {
 		case int64:
@@ -469,9 +485,14 @@ func decodeCWTClaims(payload []byte) (map[string]any, error) {
 			}
 			out[name] = claimValue(name, v)
 		case string:
-			out[key] = normalizeCBOR(v)
+			texts[key] = v
 		default:
 			// Unknown key type — skip.
+		}
+	}
+	for name, v := range texts {
+		if _, registered := out[name]; !registered {
+			out[name] = normalizeCBOR(v)
 		}
 	}
 	// `cti` (label 7) is bytes; surface as base64url so it survives JSON.
@@ -695,13 +716,21 @@ func decodeCOSEKeySet(payload []byte) ([]coseVerificationKey, []string, error) {
 	}
 	out := make([]coseVerificationKey, 0, len(raw))
 	var skipped []string
+	more := 0
 	for i, entry := range raw {
 		key, err := parseCOSEKey(entry)
 		if err != nil {
-			skipped = append(skipped, fmt.Sprintf("entry %d: %v", i, err))
+			if len(skipped) < maxSkippedReported {
+				skipped = append(skipped, fmt.Sprintf("entry %d: %v", i, err))
+			} else {
+				more++
+			}
 			continue
 		}
 		out = append(out, key)
+	}
+	if more > 0 {
+		skipped = append(skipped, fmt.Sprintf("%d more", more))
 	}
 	if len(out) == 0 {
 		return nil, nil, fmt.Errorf("COSE Key Set contains no usable ES256 or ML-DSA-87 keys %q", skipped)

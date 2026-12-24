@@ -31,7 +31,8 @@ func (s *Service) subjectTokenEntity(ctx context.Context, id string, token any, 
 	}
 	ev.verified = true
 	clientID, _ := callerClientID(ctx, s.peps)
-	s.logger.InfoContext(
+	// Debug, since it names the person; the audit event does so already.
+	s.logger.DebugContext(
 		ctx, "composite: resolved the person of a subject token",
 		slog.String("entity_id", id),
 		slog.String("sub", ev.Sub),
