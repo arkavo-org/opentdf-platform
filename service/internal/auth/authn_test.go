@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -790,6 +791,9 @@ func TestActorToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	policyCfg := PolicyConfig{}
+	require.NoError(t, defaults.Set(&policyCfg))
+	policyCfg.ClientIDClaim = "cid"
 	auth, err := NewAuthenticator(
 		context.Background(),
 		Config{
@@ -797,6 +801,7 @@ func TestActorToken(t *testing.T) {
 				EnforceDPoP: false,
 				Issuer:      srv.URL,
 				Audience:    "test",
+				Policy:      policyCfg,
 			},
 		},
 		logger.CreateTestLogger(),
@@ -821,20 +826,76 @@ func TestActorToken(t *testing.T) {
 		assert.Equal(t, "https://arks.test", ctxAuth.GetActorSubjectFromContext(ctx))
 	})
 
-	t.Run("the audit actor is the bearer's subject, whatever the request's header says", func(t *testing.T) {
-		_, ctx, err := auth.checkToken(t.Context(), []string{"Bearer " + mint("user-1", nil)}, receiverInfo{}, nil, nil)
-		require.NoError(t, err)
-
-		var recorded string
-		next := func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
-			recorded = audit.GetAuditDataFromContext(ctx).ActorID
-			return connect.NewResponse(&emptypb.Empty{}), nil
+	t.Run("the audit actor is the bearer's subject on every path", func(t *testing.T) {
+		const procedure = "/kas.AccessService/Rewrap"
+		bearer := mint("user-1", map[string]any{
+			"cid":          "client-1",
+			"realm_access": map[string]any{"roles": []any{"opentdf-admin"}},
+			"act":          []any{map[string]any{"sub": "https://arks.test"}},
+		})
+		setHeaders := func(h http.Header) {
+			h.Set("Authorization", "Bearer "+bearer)
+			h.Set("X-Actor-Token", mint("https://arks.test", nil))
+			h.Set(sdkAudit.ActorIDHeaderKey.String(), "user-2")
 		}
-		req := connect.NewRequest(&emptypb.Empty{})
-		req.Header().Set(sdkAudit.ActorIDHeaderKey.String(), "user-2")
-		_, err = audit.ContextServerInterceptor(slog.New(slog.DiscardHandler))(next)(ctx, req)
-		require.NoError(t, err)
-		assert.Equal(t, "user-1", recorded)
+		var recorded string
+		record := func(ctx context.Context) { recorded = audit.GetAuditDataFromContext(ctx).ActorID }
+		audited := audit.ContextServerInterceptor(slog.New(slog.DiscardHandler))
+		ipc := *auth
+		ipc.ipcReauthRoutes = []string{procedure}
+
+		for name, interceptor := range map[string]connect.Interceptor{
+			"connect":    auth.ConnectUnaryServerInterceptor(),
+			"in-process": ipc.IPCUnaryServerInterceptor(),
+		} {
+			t.Run(name, func(t *testing.T) {
+				recorded = ""
+				mux := http.NewServeMux()
+				mux.Handle(procedure, connect.NewUnaryHandler(procedure,
+					func(ctx context.Context, _ *connect.Request[emptypb.Empty]) (*connect.Response[emptypb.Empty], error) {
+						record(ctx)
+						return connect.NewResponse(&emptypb.Empty{}), nil
+					}, connect.WithInterceptors(interceptor, audited)))
+				server := httptest.NewServer(mux)
+				defer server.Close()
+				req := connect.NewRequest(&emptypb.Empty{})
+				setHeaders(req.Header())
+				_, err := connect.NewClient[emptypb.Empty, emptypb.Empty](server.Client(), server.URL+procedure).CallUnary(t.Context(), req)
+				require.NoError(t, err)
+				assert.Equal(t, "user-1", recorded)
+			})
+		}
+
+		t.Run("http", func(t *testing.T) {
+			recorded = ""
+			req := httptest.NewRequest(http.MethodPost, "/kas/v2/rewrap", nil)
+			setHeaders(req.Header)
+			rec := httptest.NewRecorder()
+			auth.MuxHandler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { record(r.Context()) })).ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, "user-1", recorded)
+		})
+	})
+
+	t.Run("a bearer with no subject is rejected", func(t *testing.T) {
+		_, _, err := auth.checkToken(t.Context(), []string{"Bearer " + mint("", nil)}, receiverInfo{}, nil, nil)
+		require.ErrorContains(t, err, "token has no subject")
+	})
+
+	t.Run("a refused credential is not logged", func(t *testing.T) {
+		buf := &bytes.Buffer{}
+		logging := *auth
+		logging.logger = &logger.Logger{Logger: slog.New(slog.NewJSONHandler(buf, nil))}
+		token := mint("user-1", nil)
+		for _, header := range []string{token, "Basic " + token, "Bearer x" + token} {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", header)
+			rec := httptest.NewRecorder()
+			logging.MuxHandler(http.NotFoundHandler()).ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		}
+		assert.Contains(t, buf.String(), "not of type bearer or dpop")
+		assert.NotContains(t, buf.String(), token[:40])
 	})
 
 	t.Run("actor not listed in act claim is rejected", func(t *testing.T) {
@@ -863,14 +924,9 @@ func TestActorToken(t *testing.T) {
 		})
 	})
 
-	t.Run("actor token with no subject is rejected even when bearer also has no subject", func(t *testing.T) {
-		// Regression case: the empty-subject check on actorTok.Subject() == ""
-		// must fire before actorAuthorized is consulted, even when the
-		// bearer's own subject is also empty.
-		bearer := mint("", nil)   // bearer with no `sub`
-		actorTok := mint("", nil) // actor with no `sub`
-
-		_, _, err := auth.checkToken(context.Background(), []string{"Bearer " + bearer}, receiverInfo{}, nil, []string{actorTok})
+	t.Run("actor token with no subject is rejected", func(t *testing.T) {
+		bearer := mint("user-1", map[string]any{"act": []any{map[string]any{"sub": ""}}})
+		_, _, err := auth.checkToken(t.Context(), []string{"Bearer " + bearer}, receiverInfo{}, nil, []string{mint("", nil)})
 		require.ErrorContains(t, err, "actor token has no subject")
 	})
 

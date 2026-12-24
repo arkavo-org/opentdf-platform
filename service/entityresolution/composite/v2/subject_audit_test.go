@@ -227,6 +227,7 @@ func TestReview_ThroughAChain(t *testing.T) {
 			assert.Equal(t, tc.want, permit)
 			assert.Equal(t, subjectEphemeralIDPrefix+moderatorAccount, actorOf(t, events[0]))
 			resolved := logRecord(t, buf, "composite: resolved the person of a subject token")
+			assert.Equal(t, "DEBUG", resolved["level"], "it names the person; the audit event does so already")
 			assert.Equal(t, victimID, resolved["entity_id"])
 			assert.Equal(t, moderatorAccount, resolved["sub"])
 			assert.Equal(t, moderatorAccount, resolved["account_id"])

@@ -15,6 +15,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -811,6 +814,7 @@ func TestDecodeCOSEKeySet_SkipsUnusableEntries(t *testing.T) {
 		"es256: long y":        {ec2(-3, make([]byte, 33)), "coordinate"},
 		"es256: off the curve": {ec2(-2, make([]byte, 32)), "curve"},
 		"es256: private key":   {ec2(-4, make([]byte, 32)), "private"},
+		"es256: a float alg":   {ec2(3, -7.0), "alg"},
 		"es256: no kid":        {without(ec2(3, -7), 2), "kid"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -979,4 +983,79 @@ func TestCWTVerifier_DroppedKeyStopsVerifying(t *testing.T) {
 	require.Error(t, err)
 	_, err = v.VerifyCWTClaims(t.Context(), pqToken)
 	require.NoError(t, err)
+}
+
+// However many entries are unusable, what is said of them stays short: the
+// error reaches callers.
+func TestDecodeCOSEKeySet_BoundsWhatItReports(t *testing.T) {
+	entries := make([]any, 5000)
+	for i := range entries {
+		entries[i] = 7
+	}
+	alone, err := cbor.Marshal(entries)
+	require.NoError(t, err)
+	_, _, err = decodeCOSEKeySet(alone)
+	require.ErrorContains(t, err, "4992 more")
+	assert.Less(t, len(err.Error()), 1024)
+
+	priv, kid := newP256(t)
+	beside, err := cbor.Marshal(slices.Concat(entries, []any{es256COSEKey(t, &priv.PublicKey, kid)}))
+	require.NoError(t, err)
+	keys, skipped, err := decodeCOSEKeySet(beside)
+	require.NoError(t, err)
+	assert.Len(t, keys, 1)
+	assert.Len(t, skipped, 9)
+}
+
+// Callers that find the cache empty together share one fetch, and one that
+// looked just before it finished uses its result.
+func TestCWTVerifier_CallersShareAFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		priv, kid := newP256(t)
+		set := encodeKeySet(t, es256COSEKey(t, &priv.PublicKey, kid))
+		token := signES256CWT(t, priv, kid, nil)
+		var fetches atomic.Int32
+		v := newFetchTestVerifier(t, func(*http.Request) (*http.Response, error) {
+			fetches.Add(1)
+			time.Sleep(time.Second)
+			return keySetResponse(http.StatusOK, set), nil
+		})
+		time.Sleep(defaultCWTCacheTTL)
+
+		var wg sync.WaitGroup
+		for range 100 {
+			wg.Go(func() {
+				_, err := v.VerifyCWTClaims(t.Context(), token)
+				assert.NoError(t, err)
+			})
+		}
+		wg.Wait()
+		assert.EqualValues(t, 2, fetches.Load())
+
+		_, err := v.refreshKeys(t.Context())
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, fetches.Load())
+	})
+}
+
+// The fetch runs on its own goroutine, where a panic would end the process.
+func TestCWTVerifier_APanicInTheFetchIsAnError(t *testing.T) {
+	v := newFetchTestVerifier(t, func(*http.Request) (*http.Response, error) { panic("boom") })
+	priv, kid := newP256(t)
+	_, err := v.VerifyCWTClaims(t.Context(), signES256CWT(t, priv, kid, nil))
+	require.ErrorContains(t, err, "cannot fetch COSE Key Set")
+}
+
+// A registered claim is the one under its integer label; a text claim of the
+// same name doesn't replace it, whatever order the map is read in.
+func TestDecodeCWTClaims_IntegerLabelWins(t *testing.T) {
+	payload, err := cbor.Marshal(map[any]any{cwtLabelExp: 100, "exp": 4102444800, cwtLabelSub: "a", "sub": "b", "alone": "c"})
+	require.NoError(t, err)
+	for range 50 {
+		claims, err := decodeCWTClaims(payload)
+		require.NoError(t, err)
+		assert.EqualValues(t, 100, claims["exp"])
+		assert.Equal(t, "a", claims["sub"])
+		assert.Equal(t, "c", claims["alone"])
+	}
 }

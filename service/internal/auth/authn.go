@@ -483,7 +483,8 @@ func (a *Authentication) checkToken(ctx context.Context, authHeader []string, dp
 	case strings.HasPrefix(authHeader[0], "Bearer "):
 		tokenRaw = strings.TrimPrefix(authHeader[0], "Bearer ")
 	default:
-		a.logger.WarnContext(ctx, "failed to validate authentication header: not of type bearer or dpop", slog.String("header", authHeader[0]))
+		// The header may be a token sent without its scheme: never log it.
+		a.logger.WarnContext(ctx, "failed to validate authentication header: not of type bearer or dpop")
 		return nil, nil, errors.New("not of type bearer or dpop")
 	}
 
@@ -496,7 +497,10 @@ func (a *Authentication) checkToken(ctx context.Context, authHeader []string, dp
 		return nil, nil, err
 	}
 
-	// The audit actor is the verified token's subject.
+	// The audit actor is the verified token's subject, so there must be one.
+	if accessToken.Subject() == "" {
+		return nil, nil, errors.New("access token has no subject")
+	}
 	ctx = audit.ContextWithActorID(ctx, accessToken.Subject())
 
 	// X-Actor-Token: carries a second token identifying the effective actor
