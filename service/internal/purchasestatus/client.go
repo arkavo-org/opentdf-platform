@@ -1,12 +1,15 @@
 package purchasestatus
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -179,6 +182,43 @@ type httpStatusError struct{ code int }
 
 func (e *httpStatusError) Error() string { return fmt.Sprintf("identity returned HTTP %d", e.code) }
 
+// transportError says why a request got no usable answer, for the log. Go's
+// own error can hold the URL, which names both accounts, and quotes a
+// malformed answer at any length, so only the text of a failed connection is
+// kept.
+func transportError(err error) error {
+	var ne net.Error
+	var op *net.OpError
+	var ce *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.As(err, &ne) && ne.Timeout():
+		return errors.New("no answer in time")
+	case errors.As(err, &ce):
+		return errors.New("certificate does not verify")
+	case errors.As(err, &op):
+		return op
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("answer cut short")
+	}
+	return errors.New("no usable HTTP answer")
+}
+
+// tokenError is transportError for a failed mint, whose status and refusal
+// texts are already fixed.
+func tokenError(err error) error {
+	var ue *url.Error
+	var te *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &ue):
+		return fmt.Errorf("service token: %w", transportError(ue.Err))
+	case errors.As(err, &te):
+		return errors.New("service token: body does not decode") // te quotes a number whole
+	}
+	return err
+}
+
 func (c *Client) fetch(ctx context.Context, buyer, creator string) (time.Time, error) {
 	t, err := c.fetchOnce(ctx, buyer, creator, false)
 	var hse *httpStatusError
@@ -192,11 +232,7 @@ func (c *Client) fetch(ctx context.Context, buyer, creator string) (time.Time, e
 func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh bool) (time.Time, error) {
 	token, err := c.minter.Token(ctx, fresh)
 	if err != nil {
-		var ue *url.Error
-		if !errors.Is(err, servicetoken.ErrCredentialsRejected) && errors.As(err, &ue) {
-			err = fmt.Errorf("service token: %w", ue.Err)
-		}
-		return time.Time{}, err
+		return time.Time{}, tokenError(err)
 	}
 	endpoint := strings.TrimRight(c.cfg.URL, "/") + "/accounts/" + url.PathEscape(buyer) + "/purchases/" + url.PathEscape(creator)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -207,11 +243,7 @@ func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh boo
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err // the URL carries both account ids
-		}
-		return time.Time{}, fmt.Errorf("purchase lookup: %w", err)
+		return time.Time{}, fmt.Errorf("purchase lookup: %w", transportError(err))
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
@@ -224,7 +256,11 @@ func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh boo
 	var a struct {
 		ExpiresAt *int64 `json:"expires_at"`
 	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("purchase lookup: %w", transportError(err))
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(&a); err != nil {
 		return time.Time{}, errors.New("purchase lookup: body does not decode")
 	}

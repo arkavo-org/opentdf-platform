@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sourcepkg "github.com/opentdf/platform/service/entityresolution/source"
 	"github.com/opentdf/platform/service/internal/denyreason"
 	"github.com/opentdf/platform/service/internal/purchasestatus"
 	"github.com/opentdf/platform/service/logger"
@@ -82,5 +83,52 @@ func TestPurchase_IdentityAnswers(t *testing.T) {
 func TestNewPurchaseLookup_UnsetIsNil(t *testing.T) {
 	lookup, err := newPurchaseLookup(purchasestatus.Config{}, testLogger(t))
 	require.NoError(t, err)
-	assert.Nil(t, lookup)
+	// A typed nil in the interface would read as set, and a read would crash.
+	assert.True(t, lookup == nil, "no purchase_lookup means a nil lookup") //nolint:testifylint // assert.Nil also accepts a typed nil
+}
+
+// The service config reaches the purchase source: a buyer is looked up at the
+// configured identity, and a failed lookup is logged.
+func TestRegister_PurchaseLookup(t *testing.T) {
+	const source = `      - id: purchase
+        type: purchase
+        issuer: https://identity.arkavo.net
+        grants: [https://arkavo.net/attr/purchase]
+        actions: [read, publish]
+`
+	read := func(t *testing.T, body string) (sourcepkg.Resolution, string) {
+		t.Helper()
+		var out bytes.Buffer
+		log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(&out, nil))}
+		svc, err := Register(loadServiceConfig(t, body), log)
+		require.NoError(t, err)
+		out.Reset()
+		src := svc.sources[len(svc.sources)-1]
+		require.Equal(t, "purchase", src.id)
+		res, err := src.src.Resolve(t.Context(), sourcepkg.Subject{
+			Kind: sourcepkg.KindPerson, Trust: sourcepkg.TrustVerified, AccountID: creatorAccount,
+		}, sourcepkg.Query{Resources: []string{soldValue}})
+		require.NoError(t, err)
+		return res, out.String()
+	}
+	withLookup := func(cfg purchasestatus.Config) string {
+		return registerBody + source + fmt.Sprintf(`    purchase_lookup:
+      url: %s
+      client_id: %s
+      client_secret: %s
+`, cfg.URL, cfg.ClientID, string(cfg.ClientSecret))
+	}
+
+	res, logged := read(t, withLookup(identityStub(t, http.StatusOK)))
+	require.Len(t, res.Grants, 2, "the own value and the bought one")
+	assert.Equal(t, soldValue, res.Grants[1].FQN)
+	assert.Empty(t, logged)
+
+	res, logged = read(t, withLookup(identityStub(t, http.StatusServiceUnavailable)))
+	assert.Equal(t, []string{soldValue}, res.Unanswered)
+	assert.Contains(t, logged, "HTTP 503")
+
+	res, logged = read(t, registerBody+source)
+	require.Len(t, res.Grants, 1, "no purchase_lookup: the own value alone")
+	assert.Empty(t, logged)
 }
