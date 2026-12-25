@@ -26,8 +26,10 @@ const (
 	// request names, so without a bound a caller naming many creators could
 	// grow it for cache_ttl. When full of live answers, new answers are not
 	// remembered: the next lookup asks identity again.
-	maxCacheEntries  = 16384
-	bearerAuthPrefix = "Bearer "
+	maxCacheEntries = 16384
+	// identity reads a service CWT only from this header; it answers one in
+	// Authorization with 401.
+	serviceTokenHeader = "X-Auth-Token" //nolint:gosec // G101 false positive: a header name, not a credential
 )
 
 // ErrNoPurchase is identity's 404: no unexpired, unrefunded purchase, or an
@@ -201,7 +203,7 @@ func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh boo
 	if err != nil {
 		return time.Time{}, err
 	}
-	req.Header.Set("Authorization", bearerAuthPrefix+string(token))
+	req.Header.Set(serviceTokenHeader, string(token))
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +24,10 @@ const (
 	secret  = "s3cret-value"
 )
 
-// fakeIdentity serves the token endpoint and the purchase lookup.
+// fakeIdentity serves the token endpoint and the purchase lookup as identity
+// does (authnz-rs docs/creator-access-purchase.md): it reads the service CWT
+// only from X-Auth-Token, 401 without one, and answers 400 for an id that is
+// not a UUID.
 type fakeIdentity struct {
 	mu      sync.Mutex
 	status  int
@@ -49,7 +54,22 @@ func (f *fakeIdentity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.lookups++
 	f.gotPath = r.URL.Path
-	f.gotAuth = r.Header.Get("Authorization")
+	f.gotAuth = r.Header.Get("X-Auth-Token")
+	if f.gotAuth == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("Missing token"))
+		return
+	}
+	var ids [2]string
+	if parts := strings.Split(r.URL.Path, "/"); len(parts) == 5 {
+		ids = [2]string{parts[2], parts[4]}
+	}
+	for _, v := range ids {
+		if _, err := uuid.Parse(v); err != nil || strings.Contains(v, ":") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}
 	if f.reject > 0 {
 		f.reject--
 		w.WriteHeader(http.StatusUnauthorized)
@@ -78,7 +98,7 @@ func TestLookup_YesIsCachedNeverPastExpiry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, now.Add(3*time.Second), until, "expires_at before now+cache_ttl wins")
 	assert.Equal(t, "/accounts/"+buyer+"/purchases/"+creator, f.gotPath)
-	assert.Equal(t, "Bearer tok-1", f.gotAuth)
+	assert.Equal(t, "tok-1", f.gotAuth)
 
 	_, err = c.Lookup(t.Context(), buyer, creator)
 	require.NoError(t, err)
@@ -199,7 +219,7 @@ func TestLookup_StaleTokenRetriedOnce(t *testing.T) {
 	_, err := c.Lookup(t.Context(), buyer, creator)
 	require.NoError(t, err)
 	assert.Equal(t, 2, f.mints)
-	assert.Equal(t, "Bearer tok-2", f.gotAuth)
+	assert.Equal(t, "tok-2", f.gotAuth)
 
 	f.reject = 2
 	c2 := newClient(t, f, &now)

@@ -11,7 +11,6 @@ import (
 	"github.com/opentdf/platform/service/internal/agentstatus"
 	"github.com/opentdf/platform/service/internal/auth"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
-	"github.com/opentdf/platform/service/internal/purchasestatus"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/pkg/config"
 )
@@ -76,15 +75,9 @@ func Register(in config.ServiceConfig, log *logger.Logger) (*Service, error) {
 		verifiers[is.Issuer] = v
 	}
 
-	// Assigned only from a successful New: a typed nil *purchasestatus.Client
-	// in the interface would read as set.
-	var lookup purchaseLookup
-	if cfg.PurchaseLookup.Enabled() {
-		client, lErr := purchasestatus.New(cfg.PurchaseLookup)
-		if lErr != nil {
-			return nil, fmt.Errorf("purchase_lookup: %w", lErr)
-		}
-		lookup = client
+	lookup, err := newPurchaseLookup(cfg.PurchaseLookup, log)
+	if err != nil {
+		return nil, err
 	}
 	// One client for arks: the suspension constraint and the moderator-review
 	// source share its connection settings and service token.

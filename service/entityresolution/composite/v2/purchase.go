@@ -3,6 +3,8 @@ package composite
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/opentdf/platform/service/entityresolution/source"
 	"github.com/opentdf/platform/service/internal/purchasestatus"
+	"github.com/opentdf/platform/service/logger"
 )
 
 // purchaseDefinition is the attribute sold content is sealed to: one value
@@ -36,6 +39,34 @@ const (
 // error grants nothing. *purchasestatus.Client is one.
 type purchaseLookup interface {
 	Lookup(ctx context.Context, buyer, creator string) (time.Time, error)
+}
+
+// loggedLookup logs each lookup that got no answer. The decision itself only
+// says "unavailable", so this line is where identity's status shows. The
+// client's errors name no account, token or secret.
+type loggedLookup struct {
+	purchaseLookup
+	log *logger.Logger
+}
+
+func (l loggedLookup) Lookup(ctx context.Context, buyer, creator string) (time.Time, error) {
+	until, err := l.purchaseLookup.Lookup(ctx, buyer, creator)
+	if err != nil && !errors.Is(err, purchasestatus.ErrNoPurchase) {
+		l.log.WarnContext(ctx, "composite: purchase lookup failed; it grants nothing", slog.Any("error", err))
+	}
+	return until, err
+}
+
+// newPurchaseLookup returns the lookup cfg describes, or nil when it is unset.
+func newPurchaseLookup(cfg purchasestatus.Config, log *logger.Logger) (purchaseLookup, error) {
+	if !cfg.Enabled() {
+		return nil, nil //nolint:nilnil // an unset lookup is not an error
+	}
+	client, err := purchasestatus.New(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("purchase_lookup: %w", err)
+	}
+	return loggedLookup{client, log}, nil
 }
 
 // purchaseSource grants a person their own value of its definition. As the
