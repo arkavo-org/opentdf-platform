@@ -2,8 +2,9 @@
 // to a creator's sold content (opentdf-platform#78). The composite entity
 // resolver's purchase source consults it and grants a buyer read on
 // https://arkavo.net/attr/purchase/value/<creator> only on a clear yes.
-// Contract: identity GET /accounts/{buyer}/purchases/{creator}, 200
-// {"expires_at": <unix seconds>} or 404.
+// Contract: identity GET /accounts/{buyer}/purchases/{creator}, the service
+// CWT in X-Auth-Token and both ids bare UUIDs, 200 {"expires_at": <unix
+// seconds>} or 404.
 package purchasestatus
 
 import (
