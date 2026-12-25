@@ -231,9 +231,8 @@ attributes:
       expiry: CWT lifetime (<= 1h)
       revocation_delay: CWT lifetime (<= 1h); for publish when constraints.publishing_status is enabled, <= 5s on fresh decisions (disabled by default in opentdf-patreon-prod.yaml; already-sealed arkavo_evidence lasts until evidence expiry)
     notes: >-
-      Persons only. Definitions combine as AND, so sealers tag a TDF with either
-      campaign, creator, purchase, or official — never more than one audience
-      definition on the same item.
+      Persons only. Definitions combine as AND, so this one beside another
+      audience leaves only the owner able to open the item.
     grants:
       - id: kas-arkavo
     values: []
@@ -274,7 +273,7 @@ attributes:
     name: official
     rule: anyOf
     status: active
-    description: Everyone-signed-in audience published by a configured account; read is granted to all trusted persons and publish only to the listed publisher account (opentdf-platform#84).
+    description: Everyone-signed-in audience of one account; read is granted to all trusted persons, and publish to the account itself when it is a listed publisher or the source's every_account_publish is on (opentdf-platform#84).
     dynamic: true
     value_pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     canonical_form: bare lowercase hyphenated publisher account UUID
@@ -284,14 +283,17 @@ attributes:
       - publish
     freshness:
       route: fixed-config
-      source: platform composite ERS fixed source "official" (configured values and publishers)
+      source: platform composite ERS fixed source "official" (configured values and publishers, or every account with every_account_read and every_account_publish), optionally narrowed by constraints.publishing_status on publish
       refresh: platform configuration reload / deployment
       expiry: none (static per deployment)
       revocation_delay: next platform deployment
     notes: >-
       Token claims never grant this definition; only platform config does.
-      Semantic meaning is "everyone signed in" for the listed publisher's
-      catalog.
+      Semantic meaning is "everyone signed in" for the named account's catalog.
+      Definitions combine as AND: a free item and the catalog carry official
+      alone; a paid item carries official and purchase, or official, campaign
+      and campaign-tier, and opens only for a person who meets every one. Read
+      never depends on the publisher's entitlement or suspension.
     grants:
       - id: kas-arkavo
     values: []
@@ -317,7 +319,9 @@ attributes:
     notes: >-
       Persons only. With purchase_lookup unset, only the creator's own value is
       granted. publishing_status strips publish while arks reports the creator
-      suspended. Never combine with campaign, creator, or official on one TDF.
+      suspended. Beside official it marks a paid item in a catalog open to
+      everyone signed in: both must be met, so only buyers open it. Beside
+      campaign or creator it would need both audiences at once.
     grants:
       - id: kas-arkavo
     values: []
