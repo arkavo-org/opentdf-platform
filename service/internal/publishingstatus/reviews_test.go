@@ -135,3 +135,14 @@ func TestOpenReviews_SlowOlderAnswerIsNotKept(t *testing.T) {
 	assert.Empty(t, open, "the newer answer stays")
 	assert.Equal(t, 2, e.arks.count())
 }
+
+// The report's id is logged with each grant, so it is bounded too.
+func TestOpenReviews_ReportIDIsBounded(t *testing.T) {
+	e := newEnv(t, nil)
+	e.arks.handler = reviewsBody(`{"attributes":[{"fqn":"https://arkavo.net/attr/purchase/value/abc","reportId":"r1\n` + strings.Repeat("A", 2800) + `"}]}`)
+	open, _, err := e.client.OpenReviews(t.Context())
+	require.NoError(t, err)
+	id := open["https://arkavo.net/attr/purchase/value/abc"]
+	assert.True(t, strings.HasPrefix(id, "r1?AAAA"), id)
+	assert.LessOrEqual(t, len(id), 200)
+}

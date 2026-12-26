@@ -539,7 +539,7 @@ func (s *Service) resolveSubject(ctx context.Context, subj source.Subject, q sou
 			ev.Props[cs.propsKey] = safeProperties(run.res.Properties)
 		}
 	}
-	s.requireCreatorForOwnPublish(merged)
+	requireCreatorForOwnPublish(merged)
 	ev.Grants = s.withholdSuspendedPublishing(ctx, subj, sortedGrants(merged), q.Action)
 	if notes.Person {
 		ev.Notes = notes
@@ -586,10 +586,11 @@ func (s *Service) mergeGrants(ctx context.Context, merged map[string]*sealedGran
 		}
 		prev, seen := merged[key]
 		if !seen {
-			merged[key] = &sealedGrant{FQN: key, Actions: slices.Clone(g.Actions), Source: cs.id, Exp: exp}
+			merged[key] = &sealedGrant{FQN: key, Actions: slices.Clone(g.Actions), Source: cs.id, Exp: exp, ownValue: cs.cap.ownValue}
 			continue
 		}
 		prev.Actions = append(prev.Actions, g.Actions...)
+		prev.ownValue = prev.ownValue || cs.cap.ownValue
 		if exp != 0 && (prev.Exp == 0 || exp < prev.Exp) {
 			prev.Exp = exp
 		}

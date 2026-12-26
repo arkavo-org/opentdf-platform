@@ -1,6 +1,7 @@
 package purchasestatus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,7 +137,7 @@ func (c *Client) Lookup(ctx context.Context, buyer, creator string) (time.Time, 
 		return time.Time{}, ErrNoPurchase
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, servicetoken.Bounded(err)
 	}
 	until := now.Add(c.cacheTTL + grantMargin)
 	if expires.Before(until) {
@@ -192,10 +193,6 @@ func (c *Client) fetch(ctx context.Context, buyer, creator string) (time.Time, e
 func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh bool) (time.Time, error) {
 	token, err := c.minter.Token(ctx, fresh)
 	if err != nil {
-		var ue *url.Error
-		if !errors.Is(err, servicetoken.ErrCredentialsRejected) && errors.As(err, &ue) {
-			err = fmt.Errorf("service token: %w", ue.Err)
-		}
 		return time.Time{}, err
 	}
 	endpoint := strings.TrimRight(c.cfg.URL, "/") + "/accounts/" + url.PathEscape(buyer) + "/purchases/" + url.PathEscape(creator)
@@ -207,11 +204,7 @@ func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh boo
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err // the URL carries both account ids
-		}
-		return time.Time{}, fmt.Errorf("purchase lookup: %w", err)
+		return time.Time{}, fmt.Errorf("purchase lookup: %w", servicetoken.Reason(err))
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
@@ -224,7 +217,11 @@ func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh boo
 	var a struct {
 		ExpiresAt *int64 `json:"expires_at"`
 	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("purchase lookup: %w", servicetoken.Reason(err))
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(&a); err != nil {
 		return time.Time{}, errors.New("purchase lookup: body does not decode")
 	}

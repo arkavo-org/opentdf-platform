@@ -224,6 +224,9 @@ func (c Config) Validate() error {
 		slices.ContainsFunc(c.Sources, func(sc SourceConfig) bool { return sc.Type == typeModeratorReview }) {
 		return errReviewNeedsArks
 	}
+	if !c.Constraints.PublishingStatus.Enabled() && slices.ContainsFunc(c.Sources, SourceConfig.everyAccountPublishes) {
+		return errEveryAccountPublishNeedsArks
+	}
 	if c.PurchaseLookup.Enabled() {
 		if err := c.PurchaseLookup.Validate(); err != nil {
 			return err
