@@ -3,9 +3,11 @@ package servicetoken
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -110,4 +112,12 @@ func TestText(t *testing.T) {
 	got := Text(strings.Repeat("é", 2000) + "\nend")
 	assert.LessOrEqual(t, len(got), 200)
 	assert.True(t, strings.HasSuffix(got, "?end"), got)
+}
+
+// A caller that gave up can still be told from a service that failed.
+func TestReason_KeepsCanceled(t *testing.T) {
+	err := fmt.Errorf("agent status: %w", Reason(&url.Error{Op: "Get", URL: "http://x", Err: context.Canceled}))
+	require.ErrorIs(t, err, context.Canceled)
+	long := fmt.Errorf("%s: %w", strings.Repeat("a", 2800), Reason(context.Canceled))
+	require.ErrorIs(t, Bounded(long), context.Canceled)
 }

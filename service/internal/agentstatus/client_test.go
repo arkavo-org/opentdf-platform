@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -938,5 +939,39 @@ func TestCheck_StatusTextIsBounded(t *testing.T) {
 	for _, text := range []string{d.State, d.Incident} {
 		assert.True(t, strings.HasPrefix(text, "x?level=INFO AAAA"), text)
 		assert.LessOrEqual(t, len(text), 200)
+	}
+}
+
+// unreachableAnswer lets the token request through and fails the next one's
+// connection, to a host with a long name.
+type unreachableAnswer struct{}
+
+func (unreachableAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	host := strings.Repeat("h", 2800)
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host}}
+}
+
+// The answer's own failure is as short as the token's.
+func TestCheck_FailedAnswerTextIsBounded(t *testing.T) {
+	c, _, _ := newTestClient(t, &fakeIdentity{})
+	c.http.Transport = unreachableAnswer{}
+	d := denial(t, c.Check(t.Context(), subject()))
+	require.Error(t, d.Cause)
+	text := d.Cause.Error()
+	assert.Contains(t, text, "dial tcp: lookup hhhh")
+	assert.True(t, strings.HasSuffix(text, "no such host"), text)
+	assert.LessOrEqual(t, len(text), 200)
+}
+
+// The state decides as identity sent it, not as it is logged.
+func TestCheck_OnlyTheExactStateIsEligible(t *testing.T) {
+	for _, state := range []string{"eligible\n", "eligible\u200b", "\u200beligible"} {
+		f := &fakeIdentity{}
+		c, clk, _ := newTestClient(t, f)
+		f.set(wireStatus(clk.get().Add(5*time.Second), func(st map[string]any) { st["state"] = state }))
+		assert.Equal(t, ReasonNotEligible, denialReason(t, c.Check(t.Context(), subject())), "%q", state)
 	}
 }

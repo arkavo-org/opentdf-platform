@@ -302,3 +302,29 @@ func TestLookup_TokenEndpoint404IsNoAnswer(t *testing.T) {
 	}
 	assert.Equal(t, 2, asked, "not remembered")
 }
+
+// unreachableAnswer lets the token request through and fails the next one's
+// connection, to a host with a long name.
+type unreachableAnswer struct{}
+
+func (unreachableAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	host := strings.Repeat("h", 2800)
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host}}
+}
+
+// The answer's own failure is as short as the token's.
+func TestLookup_FailedAnswerTextIsBounded(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	c := newClient(t, &fakeIdentity{}, &now)
+	c.http.Transport = unreachableAnswer{}
+	_, err := c.Lookup(t.Context(), buyer, creator)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNoPurchase)
+	text := err.Error()
+	assert.Contains(t, text, "dial tcp: lookup hhhh")
+	assert.True(t, strings.HasSuffix(text, "no such host"), text)
+	assert.LessOrEqual(t, len(text), 200)
+}

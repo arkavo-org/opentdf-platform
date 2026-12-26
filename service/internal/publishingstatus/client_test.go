@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -541,4 +542,39 @@ func TestCheck_SuspensionTextIsBounded(t *testing.T) {
 		assert.True(t, strings.HasPrefix(text, "r1?level=INFO AAAA"), text)
 		assert.LessOrEqual(t, len(text), 200)
 	}
+}
+
+// unreachableAnswer lets the token request through and fails the next one's
+// connection, to a host with a long name.
+type unreachableAnswer struct{}
+
+func (unreachableAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	host := strings.Repeat("h", 2800)
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host}}
+}
+
+// The answer's own failure is as short as the token's.
+func TestCheck_FailedAnswerTextIsBounded(t *testing.T) {
+	e := newEnv(t, nil)
+	e.client.http.Transport = unreachableAnswer{}
+	d := denial(t, e.client.Check(t.Context(), testSub))
+	require.Error(t, d.Cause)
+	text := d.Cause.Error()
+	assert.Contains(t, text, "dial tcp: lookup hhhh")
+	assert.True(t, strings.HasSuffix(text, "no such host"), text)
+	assert.LessOrEqual(t, len(text), 200)
+}
+
+// Suspended needs no date to be suspended.
+func TestCheck_SuspendedWithoutSince(t *testing.T) {
+	e := newEnv(t, nil)
+	e.arks.handler = func(w http.ResponseWriter, r *http.Request, _ int) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"subject": subjectOf(r), "suspended": true, "since": ""})
+	}
+	d := denial(t, e.client.Check(t.Context(), testSub))
+	assert.Equal(t, ReasonSuspended, d.Reason)
+	assert.Empty(t, d.Since)
 }
