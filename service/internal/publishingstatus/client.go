@@ -213,7 +213,7 @@ func (c *Client) decide(ctx context.Context, sub string) *DenialError {
 		return &DenialError{Reason: failureReason(err), Subject: sub, Cause: err}
 	}
 	if *a.Suspended {
-		return &DenialError{Reason: ReasonSuspended, Subject: sub, Since: a.Since, ReportID: a.ReportID}
+		return &DenialError{Reason: ReasonSuspended, Subject: sub, Since: servicetoken.Text(a.Since), ReportID: servicetoken.Text(a.ReportID)}
 	}
 	// Only this branch writes the cache. A suspended or failed answer
 	// neither creates an entry nor removes an existing one early.

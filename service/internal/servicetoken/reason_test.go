@@ -94,3 +94,20 @@ func TestBounded(t *testing.T) {
 	assert.Equal(t, strings.ToValidUTF8(got, "?"), got, "no letter is split")
 	require.ErrorIs(t, Bounded(long), long)
 }
+
+func TestText(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                       "",
+		"2026-10-25T00:00:00Z":   "2026-10-25T00:00:00Z",
+		"r 1 é":                  "r 1 é",
+		"a\nlevel=INFO\r\tb\x00": "a?level=INFO??b?",
+		"a\u2028b\u202ec\u200bd": "a?b?c?d",
+		"a\x1b[31mb\xff":         "a?[31mb?",
+	} {
+		assert.Equal(t, want, Text(in), "%q", in)
+	}
+	assert.Equal(t, strings.Repeat("a", 200), Text(strings.Repeat("a", 200)))
+	got := Text(strings.Repeat("é", 2000) + "\nend")
+	assert.LessOrEqual(t, len(got), 200)
+	assert.True(t, strings.HasSuffix(got, "?end"), got)
+}

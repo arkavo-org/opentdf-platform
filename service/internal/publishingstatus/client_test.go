@@ -524,3 +524,21 @@ func TestCheck_CauseQuotesNothing(t *testing.T) {
 		}
 	}
 }
+
+// What arks says of a suspension is logged: it stays on its line and short,
+// and still suspends.
+func TestCheck_SuspensionTextIsBounded(t *testing.T) {
+	long := "r1\nlevel=INFO " + strings.Repeat("A", 2800)
+	e := newEnv(t, nil)
+	e.arks.handler = func(w http.ResponseWriter, r *http.Request, _ int) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"subject": subjectOf(r), "suspended": true, "since": long, "reportId": long,
+		})
+	}
+	d := denial(t, e.client.Check(t.Context(), testSub))
+	assert.Equal(t, ReasonSuspended, d.Reason)
+	for _, text := range []string{d.Since, d.ReportID} {
+		assert.True(t, strings.HasPrefix(text, "r1?level=INFO AAAA"), text)
+		assert.LessOrEqual(t, len(text), 200)
+	}
+}

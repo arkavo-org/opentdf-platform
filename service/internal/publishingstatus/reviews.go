@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/opentdf/platform/service/internal/servicetoken"
 )
 
 const (
@@ -71,7 +73,7 @@ func (c *Client) OpenReviews(ctx context.Context) (map[string]string, time.Time,
 		if v.FQN == "" || v.ReportID == "" {
 			return nil, time.Time{}, &malformedError{why: "an attribute without fqn or reportId"}
 		}
-		open[strings.ToLower(v.FQN)] = v.ReportID
+		open[strings.ToLower(v.FQN)] = servicetoken.Text(v.ReportID)
 	}
 	now = c.now()
 	reuse := now.Add(c.cacheTTL)

@@ -3,6 +3,8 @@ package agentstatus
 import (
 	"context"
 	"strings"
+
+	"github.com/opentdf/platform/service/internal/servicetoken"
 )
 
 const (
@@ -132,9 +134,9 @@ func validAgentDID(did string) bool {
 // "" for "none" (swarm before specialization), and release must not hinge on
 // checkSubject having run first.
 func evaluate(st Status, s Subject, highWater uint64) *DenialError {
-	d := &DenialError{Agent: s.DID, State: st.State, StateVersion: st.StateVersion}
+	d := &DenialError{Agent: s.DID, State: servicetoken.Text(st.State), StateVersion: st.StateVersion}
 	if st.Incident != nil {
-		d.Incident = *st.Incident
+		d.Incident = servicetoken.Text(*st.Incident)
 	}
 	switch {
 	case !bound(st.Agent, s.DID):

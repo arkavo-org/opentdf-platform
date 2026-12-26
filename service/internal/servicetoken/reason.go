@@ -8,10 +8,12 @@ import (
 	"io"
 	"net"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
-	// maxErrorBytes bounds a logged error's text whatever it holds: a failed
+	// maxErrorBytes bounds a logged text whatever it holds: a failed
 	// connection's names the configured host.
 	maxErrorBytes = 200
 	// keptTail is how much of a longer text's end is kept: the reason a
@@ -58,8 +60,24 @@ type boundedError struct{ err error }
 
 func (e *boundedError) Unwrap() error { return e.err }
 
-func (e *boundedError) Error() string {
-	text := e.err.Error()
+func (e *boundedError) Error() string { return cut(e.err.Error()) }
+
+// Text is what a peer sent, fit for a log line: anything unprintable, a line
+// break included, becomes "?", and it is cut as Bounded cuts.
+func Text(s string) string {
+	return cut(strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			return '?'
+		}
+		return r
+	}, s))
+}
+
+// cut returns text, or its start and end when it is longer than maxErrorBytes.
+func cut(text string) string {
+	if len(text) <= maxErrorBytes {
+		return text
+	}
 	head, tail := text[:maxErrorBytes-keptTail-len(cutMark)], text[len(text)-keptTail:]
 	return strings.ToValidUTF8(head, "") + cutMark + strings.ToValidUTF8(tail, "")
 }

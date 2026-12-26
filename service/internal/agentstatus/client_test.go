@@ -923,3 +923,20 @@ func TestCheck_CauseQuotesNothing(t *testing.T) {
 		}
 	}
 }
+
+// What identity says of an agent is logged: it stays on its line and short,
+// and still denies.
+func TestCheck_StatusTextIsBounded(t *testing.T) {
+	long := "x\nlevel=INFO " + strings.Repeat("A", 2800)
+	f := &fakeIdentity{}
+	c, clk, _ := newTestClient(t, f)
+	f.set(wireStatus(clk.get().Add(5*time.Second), func(st map[string]any) {
+		st["state"], st["incident"] = long, long
+	}))
+	d := denial(t, c.Check(t.Context(), subject()))
+	assert.Equal(t, ReasonNotEligible, d.Reason)
+	for _, text := range []string{d.State, d.Incident} {
+		assert.True(t, strings.HasPrefix(text, "x?level=INFO AAAA"), text)
+		assert.LessOrEqual(t, len(text), 200)
+	}
+}
