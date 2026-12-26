@@ -259,15 +259,10 @@ func (c *Client) fetchOnce(ctx context.Context, sub string, freshToken bool) (an
 }
 
 // get reads one JSON object from path at arks into out. what names the call
-// in errors, which never carry the URL.
+// in errors, which never carry the URL or anything a peer sent.
 func (c *Client) get(ctx context.Context, path, what string, freshToken bool, out any) error {
 	token, err := c.minter.Token(ctx, freshToken)
 	if err != nil {
-		// servicetoken wraps a *url.Error, which carries the identity URL.
-		var ue *url.Error
-		if !errors.Is(err, servicetoken.ErrCredentialsRejected) && errors.As(err, &ue) {
-			err = fmt.Errorf("service token: %w", ue.Err)
-		}
 		return err
 	}
 	endpoint := strings.TrimRight(c.cfg.URL, "/") + path
@@ -279,12 +274,7 @@ func (c *Client) get(ctx context.Context, path, what string, freshToken bool, ou
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// A *url.Error carries the URL, which may name a subject.
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return fmt.Errorf("%s: %w", what, err)
+		return servicetoken.Bounded(fmt.Errorf("%s: %w", what, servicetoken.Reason(err)))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

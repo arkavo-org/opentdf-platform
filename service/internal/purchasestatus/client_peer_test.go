@@ -286,3 +286,19 @@ func TestLookup_CacheIsPerBuyerAndCreator(t *testing.T) {
 		require.ErrorIs(t, err, ErrNoPurchase, "another creator")
 	}
 }
+
+// The token endpoint's own 404 says nothing about a purchase: it is an outage,
+// asked again each time, never a no.
+func TestLookup_TokenEndpoint404IsNoAnswer(t *testing.T) {
+	asked := 0
+	c := peer{token: func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		w.WriteHeader(http.StatusNotFound)
+	}}.client(t, 0)
+	for range 2 {
+		_, err := c.Lookup(t.Context(), buyer, creator)
+		require.ErrorContains(t, err, "service token: identity returned HTTP 404")
+		require.NotErrorIs(t, err, ErrNoPurchase)
+	}
+	assert.Equal(t, 2, asked, "not remembered")
+}

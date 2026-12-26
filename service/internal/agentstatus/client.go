@@ -234,7 +234,11 @@ func (c *Client) fetchOnce(ctx context.Context, did string, freshToken bool) (St
 	req.Header.Set(serviceTokenHeader, string(token))
 	var st Status
 	if err := c.doJSON(req, &st); err != nil {
-		return Status{}, fmt.Errorf("agent status: %w", err)
+		var hse *httpStatusError
+		if !errors.As(err, &hse) {
+			err = servicetoken.Reason(err)
+		}
+		return Status{}, servicetoken.Bounded(fmt.Errorf("agent status: %w", err))
 	}
 	return st, nil
 }

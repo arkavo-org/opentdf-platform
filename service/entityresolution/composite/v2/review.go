@@ -119,6 +119,11 @@ func (sc SourceConfig) validateReview(owned map[string]bool) error {
 	if !owned[moderationDefinition] {
 		return fmt.Errorf("a %s source's grants must include %s", typeModeratorReview, moderationDefinition)
 	}
+	// Whoever holds that definition's publish value may publish, so it comes
+	// from its own source alone.
+	if owned[publishingDefinition] {
+		return fmt.Errorf("a %s source cannot grant %s", typeModeratorReview, publishingDefinition)
+	}
 	if err := rejectUnknownOptions(sc.Options); err != nil {
 		return err
 	}

@@ -175,8 +175,8 @@ func TestEveryAccount_PublishConditionsWhateverTheOrder(t *testing.T) {
 	entitled["arkavo_entitlements"] = accountClaims(moderatorAccount, publishValue)["arkavo_entitlements"]
 
 	for order, sources := range map[string][]configuredSource{
-		"review first": append([]configuredSource{review}, owners...),
-		"review last":  append(slices.Clone(owners), review),
+		"owner last":  append([]configuredSource{review}, owners...),
+		"owner first": append(slices.Clone(owners), review),
 	} {
 		for name, tc := range map[string]struct {
 			claims map[string]any

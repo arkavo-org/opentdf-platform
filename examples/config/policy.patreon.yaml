@@ -283,7 +283,7 @@ attributes:
       - publish
     freshness:
       route: fixed-config
-      source: platform composite ERS fixed source "official" (configured values and publishers, or every account with every_account_read and every_account_publish), optionally narrowed by constraints.publishing_status on publish
+      source: platform composite ERS fixed source "official" (configured values and publishers, or every account with every_account_read and every_account_publish), publish narrowed by constraints.publishing_status when set, which every_account_publish requires
       refresh: platform restart (configuration is read once, at startup)
       expiry: none (static while the platform runs)
       revocation_delay: >-

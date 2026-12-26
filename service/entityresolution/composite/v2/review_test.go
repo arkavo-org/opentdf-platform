@@ -179,6 +179,9 @@ func TestValidate_Review(t *testing.T) {
 		"agents":        {func(_ *Config, sc *SourceConfig) { sc.Subjects = []source.Kind{source.KindAgent} }, "serves only"},
 		"a PEP's word":  {func(_ *Config, sc *SourceConfig) { sc.PEPAssertable = true }, "pep_assertable must be unset"},
 		"an option":     {func(_ *Config, sc *SourceConfig) { sc.Options = map[string]any{"x": 1} }, "unknown option"},
+		"the creator entitlement": {func(_ *Config, sc *SourceConfig) {
+			sc.Grants = append(sc.Grants, "https://Patreon.arkavo.com/attr/arkavo-creator")
+		}, "cannot grant " + publishingDefinition},
 		"second owner": {func(c *Config, _ *SourceConfig) {
 			c.Sources = append(c.Sources, SourceConfig{
 				ID: "other", Type: typeFixed, Issuer: testIssuer, Grants: []string{moderationDefinition},

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -478,4 +479,48 @@ func TestCheck_IdentityRedirectRefused(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Zero(t, hits)
+}
+
+// raw answers with bytes net/http would not send.
+func raw(answer string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, answer)
+		_ = conn.Close()
+	}
+}
+
+// The cause is logged and the peers can answer anything: neither identity's
+// nor arks's text reaches it.
+func TestCheck_CauseQuotesNothing(t *testing.T) {
+	long := "private" + strings.Repeat("A", 2800)
+	for name, answer := range map[string]string{
+		"trailer":     "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-T\r\n\r\n2\r\n{\"\r\n0\r\n" + long + "\r\n\r\n",
+		"header":      "HTTP/1.1 200 OK\r\n" + long + "\r\n\r\n",
+		"status line": "HTTP/1.1 " + long + "\r\n\r\n",
+		"number":      "HTTP/1.1 200 OK\r\n\r\n{\"expires_in\":1." + strings.Repeat("7", 2800) + "}",
+		"closed":      "",
+	} {
+		srv := httptest.NewServer(raw(answer))
+		t.Cleanup(srv.Close)
+		for route, mutate := range map[string]func(*Config){
+			"identity": func(c *Config) { c.IdentityURL = srv.URL },
+			"arks":     func(c *Config) { c.URL = srv.URL },
+		} {
+			t.Run(route+" "+name, func(t *testing.T) {
+				e := newEnv(t, mutate)
+				_, _, reviews := e.client.OpenReviews(t.Context())
+				for _, cause := range []error{denial(t, e.client.Check(t.Context(), testSub)).Cause, reviews} {
+					require.Error(t, cause)
+					for _, private := range []string{"private", "AAAA", "7777", testSub, "://"} {
+						assert.NotContains(t, cause.Error(), private)
+					}
+					assert.LessOrEqual(t, len(cause.Error()), 200)
+				}
+			})
+		}
+	}
 }

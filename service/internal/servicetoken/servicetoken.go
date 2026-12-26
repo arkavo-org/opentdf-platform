@@ -122,7 +122,8 @@ func (e *httpStatusError) Error() string { return fmt.Sprintf("identity returned
 
 // Token returns the cached service CWT, or mints one when none is cached,
 // the cached one is within a minute of expiring, or fresh is set (the caller
-// saw the peer refuse the cached one).
+// saw the peer refuse the cached one). An error's text is fit for a log: it is
+// bounded and holds nothing the endpoint sent, no URL and no secret.
 func (m *Minter) Token(ctx context.Context, fresh bool) (Secret, error) {
 	m.mu.Lock()
 	if !fresh && m.token != "" && m.now().Before(m.tokenExp) {
@@ -152,7 +153,7 @@ func (m *Minter) Token(ctx context.Context, fresh bool) (Secret, error) {
 			}
 			return "", &StatusError{Code: hse.code}
 		}
-		return "", fmt.Errorf("service token: %w", err)
+		return "", Bounded(fmt.Errorf("service token: %w", Reason(err)))
 	}
 	if body.AccessToken == "" {
 		return "", ErrNoToken

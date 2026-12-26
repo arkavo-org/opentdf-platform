@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -877,4 +878,48 @@ func TestClientLogValue(t *testing.T) {
 	var rec map[string]any
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &rec))
 	assert.Equal(t, map[string]any{"url": srv.URL, "client_id": fakeClientID}, rec["client"])
+}
+
+// raw answers with bytes net/http would not send.
+func raw(answer string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, answer)
+		_ = conn.Close()
+	}
+}
+
+// The cause is logged and identity can answer anything: none of it, and no
+// URL, reaches it, from either request.
+func TestCheck_CauseQuotesNothing(t *testing.T) {
+	long := "private" + strings.Repeat("A", 2800)
+	for name, answer := range map[string]string{
+		"trailer":     "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-T\r\n\r\n2\r\n{\"\r\n0\r\n" + long + "\r\n\r\n",
+		"header":      "HTTP/1.1 200 OK\r\n" + long + "\r\n\r\n",
+		"status line": "HTTP/1.1 " + long + "\r\n\r\n",
+		"number":      "HTTP/1.1 200 OK\r\n\r\n{\"state_version\":1." + strings.Repeat("7", 2800) + "}",
+		"closed":      "",
+	} {
+		for _, route := range []string{"token", "status"} {
+			t.Run(route+" "+name, func(t *testing.T) {
+				f := &fakeIdentity{}
+				c, _, _ := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if (r.URL.Path == tokenPath) == (route == "token") {
+						raw(strings.ReplaceAll(answer, "state_version", map[string]string{"token": "expires_in", "status": "state_version"}[route]))(w, r)
+						return
+					}
+					f.ServeHTTP(w, r)
+				}))
+				cause := denial(t, c.Check(t.Context(), subject())).Cause
+				require.Error(t, cause)
+				for _, private := range []string{"private", "AAAA", "7777", "://"} {
+					assert.NotContains(t, cause.Error(), private)
+				}
+				assert.LessOrEqual(t, len(cause.Error()), 200)
+			})
+		}
+	}
 }

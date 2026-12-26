@@ -3,13 +3,11 @@ package purchasestatus
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,9 +23,6 @@ const (
 	defaultCacheTTL = 5 * time.Second
 	maxBodyBytes    = 16 << 10
 	sweepThreshold  = 4096
-	// maxErrorBytes bounds a logged error's text whatever it holds: the
-	// configured host name is part of a failed connection's.
-	maxErrorBytes = 200
 	// maxCacheEntries bounds the cache. A no is cached for any creator the
 	// request names, so without a bound a caller naming many creators could
 	// grow it for cache_ttl. When full of live answers, new answers are not
@@ -142,7 +137,7 @@ func (c *Client) Lookup(ctx context.Context, buyer, creator string) (time.Time, 
 		return time.Time{}, ErrNoPurchase
 	}
 	if err != nil {
-		return time.Time{}, &boundedError{err}
+		return time.Time{}, servicetoken.Bounded(err)
 	}
 	until := now.Add(c.cacheTTL + grantMargin)
 	if expires.Before(until) {
@@ -185,58 +180,6 @@ type httpStatusError struct{ code int }
 
 func (e *httpStatusError) Error() string { return fmt.Sprintf("identity returned HTTP %d", e.code) }
 
-// transportError says why a request got no usable answer, for the log. Go's
-// own error can hold the URL, which names both accounts, and quotes a
-// malformed answer at any length, so only the text of a failed connection is
-// kept.
-func transportError(err error) error {
-	var ne net.Error
-	var op *net.OpError
-	var ce *tls.CertificateVerificationError
-	switch {
-	case errors.Is(err, context.Canceled):
-		return context.Canceled
-	case errors.As(err, &ne) && ne.Timeout():
-		return errors.New("no answer in time")
-	case errors.As(err, &ce):
-		return errors.New("certificate does not verify")
-	case errors.As(err, &op):
-		return op
-	case errors.Is(err, io.ErrUnexpectedEOF):
-		return errors.New("answer cut short")
-	}
-	return errors.New("no usable HTTP answer")
-}
-
-// tokenError is a failed mint's cause, for the log: identity's status or
-// refusal, whose texts are fixed, or else a fixed reason, since any other
-// error can quote the answer.
-func tokenError(err error) error {
-	var se *servicetoken.StatusError
-	if errors.As(err, &se) || errors.Is(err, servicetoken.ErrCredentialsRejected) || errors.Is(err, servicetoken.ErrNoToken) {
-		return err
-	}
-	var syntax *json.SyntaxError
-	var mismatch *json.UnmarshalTypeError
-	if errors.As(err, &syntax) || errors.As(err, &mismatch) {
-		return errors.New("service token: body does not decode")
-	}
-	return fmt.Errorf("service token: %w", transportError(err))
-}
-
-// boundedError is err with its text cut to maxErrorBytes.
-type boundedError struct{ err error }
-
-func (e *boundedError) Unwrap() error { return e.err }
-
-func (e *boundedError) Error() string {
-	text := e.err.Error()
-	if len(text) > maxErrorBytes {
-		text = strings.ToValidUTF8(text[:maxErrorBytes], "")
-	}
-	return text
-}
-
 func (c *Client) fetch(ctx context.Context, buyer, creator string) (time.Time, error) {
 	t, err := c.fetchOnce(ctx, buyer, creator, false)
 	var hse *httpStatusError
@@ -250,7 +193,7 @@ func (c *Client) fetch(ctx context.Context, buyer, creator string) (time.Time, e
 func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh bool) (time.Time, error) {
 	token, err := c.minter.Token(ctx, fresh)
 	if err != nil {
-		return time.Time{}, tokenError(err)
+		return time.Time{}, err
 	}
 	endpoint := strings.TrimRight(c.cfg.URL, "/") + "/accounts/" + url.PathEscape(buyer) + "/purchases/" + url.PathEscape(creator)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -261,7 +204,7 @@ func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh boo
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("purchase lookup: %w", transportError(err))
+		return time.Time{}, fmt.Errorf("purchase lookup: %w", servicetoken.Reason(err))
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
@@ -276,7 +219,7 @@ func (c *Client) fetchOnce(ctx context.Context, buyer, creator string, fresh boo
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
-		return time.Time{}, fmt.Errorf("purchase lookup: %w", transportError(err))
+		return time.Time{}, fmt.Errorf("purchase lookup: %w", servicetoken.Reason(err))
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(&a); err != nil {
