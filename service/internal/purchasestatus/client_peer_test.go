@@ -1,13 +1,17 @@
 package purchasestatus
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -109,6 +113,86 @@ func TestLookup_ErrorsQuoteNothing(t *testing.T) {
 			})
 		}
 	}
+}
+
+// So too when the answer breaks off while its body is read, over HTTP/1.1 or
+// HTTP/2.
+func TestLookup_BodyErrorsQuoteNothing(t *testing.T) {
+	long := buyer + creator + secret + strings.Repeat("A", 2800) // a longer trailer is refused unread
+	cut := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-T\r\n\r\n2\r\n{\"\r\n0\r\n" + long + "\r\n\r\n"
+	quiet := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		for _, private := range []string{buyer, creator, secret, "AAAA"} {
+			assert.NotContains(t, err.Error(), private)
+		}
+		assert.LessOrEqual(t, len(err.Error()), 200)
+	}
+	for route, p := range map[string]peer{"lookup": {lookup: raw(cut)}, "token": {token: raw(cut)}} {
+		t.Run(route+" trailer", func(t *testing.T) {
+			_, err := p.client(t, 0).Lookup(t.Context(), buyer, creator)
+			quiet(t, err)
+		})
+	}
+	for _, tokenRoute := range []bool{true, false} {
+		t.Run(fmt.Sprintf("goaway, token route %t", tokenRoute), func(t *testing.T) {
+			c := peer{}.client(t, 0)
+			if !tokenRoute {
+				_, err := c.minter.Token(t.Context(), false)
+				require.NoError(t, err)
+			}
+			c.http.Transport = brokenBody{errors.New("http2: server sent GOAWAY and closed the connection; debug=" + long)}
+			_, err := c.Lookup(t.Context(), buyer, creator)
+			quiet(t, err)
+		})
+	}
+}
+
+// brokenBody answers 200 with a body whose read fails with err.
+type brokenBody struct{ err error }
+
+func (b brokenBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := io.MultiReader(strings.NewReader("{"), iotest.ErrReader(b.err))
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body), Request: r}, nil
+}
+
+// What the token endpoint answered is still told apart.
+func TestLookup_TokenErrorsSayWhich(t *testing.T) {
+	answer := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	for _, tc := range []struct {
+		want  string
+		token http.HandlerFunc
+	}{
+		{"service token: identity rejected the client credentials (HTTP 401)", answer(http.StatusUnauthorized, "no")},
+		{"service token: identity returned HTTP 503", answer(http.StatusServiceUnavailable, "no")},
+		{"service token: body does not decode", answer(http.StatusOK, "<html>")},
+		{"service token: body does not decode", answer(http.StatusOK, `{"access_token":1}`)},
+		{"service token: empty access_token", answer(http.StatusOK, "{}")},
+		{"service token: answer cut short", raw("HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n{\"access_token\":")},
+	} {
+		_, err := peer{token: tc.token}.client(t, 0).Lookup(t.Context(), buyer, creator)
+		require.EqualError(t, err, tc.want)
+	}
+}
+
+// The text is bounded whatever it holds, and the cause can still be told.
+func TestLookup_ErrorTextIsBounded(t *testing.T) {
+	host := strings.Repeat(strings.Repeat("h", 60)+".", 4) + "invalid"
+	c, err := New(Config{URL: "https://" + host, ClientID: id, ClientSecret: secret})
+	require.NoError(t, err)
+	c.http.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: host}}
+	}}
+	_, err = c.Lookup(t.Context(), buyer, creator)
+	require.ErrorContains(t, err, "service token: dial tcp: lookup hhhh")
+	assert.LessOrEqual(t, len(err.Error()), 200)
+	var op *net.OpError
+	require.ErrorAs(t, err, &op)
 }
 
 // A refused connection says so, without the URL, which holds both accounts.

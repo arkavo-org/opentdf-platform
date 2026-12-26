@@ -25,6 +25,9 @@ const (
 	defaultCacheTTL = 5 * time.Second
 	maxBodyBytes    = 16 << 10
 	sweepThreshold  = 4096
+	// maxErrorBytes bounds a logged error's text whatever it holds: the
+	// configured host name is part of a failed connection's.
+	maxErrorBytes = 200
 	// maxCacheEntries bounds the cache. A no is cached for any creator the
 	// request names, so without a bound a caller naming many creators could
 	// grow it for cache_ttl. When full of live answers, new answers are not
@@ -139,7 +142,7 @@ func (c *Client) Lookup(ctx context.Context, buyer, creator string) (time.Time, 
 		return time.Time{}, ErrNoPurchase
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, &boundedError{err}
 	}
 	until := now.Add(c.cacheTTL + grantMargin)
 	if expires.Before(until) {
@@ -205,18 +208,33 @@ func transportError(err error) error {
 	return errors.New("no usable HTTP answer")
 }
 
-// tokenError is transportError for a failed mint, whose status and refusal
-// texts are already fixed.
+// tokenError is a failed mint's cause, for the log: identity's status or
+// refusal, whose texts are fixed, or else a fixed reason, since any other
+// error can quote the answer.
 func tokenError(err error) error {
-	var ue *url.Error
-	var te *json.UnmarshalTypeError
-	switch {
-	case errors.As(err, &ue):
-		return fmt.Errorf("service token: %w", transportError(ue.Err))
-	case errors.As(err, &te):
-		return errors.New("service token: body does not decode") // te quotes a number whole
+	var se *servicetoken.StatusError
+	if errors.As(err, &se) || errors.Is(err, servicetoken.ErrCredentialsRejected) || errors.Is(err, servicetoken.ErrNoToken) {
+		return err
 	}
-	return err
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	if errors.As(err, &syntax) || errors.As(err, &mismatch) {
+		return errors.New("service token: body does not decode")
+	}
+	return fmt.Errorf("service token: %w", transportError(err))
+}
+
+// boundedError is err with its text cut to maxErrorBytes.
+type boundedError struct{ err error }
+
+func (e *boundedError) Unwrap() error { return e.err }
+
+func (e *boundedError) Error() string {
+	text := e.err.Error()
+	if len(text) > maxErrorBytes {
+		text = strings.ToValidUTF8(text[:maxErrorBytes], "")
+	}
+	return text
 }
 
 func (c *Client) fetch(ctx context.Context, buyer, creator string) (time.Time, error) {

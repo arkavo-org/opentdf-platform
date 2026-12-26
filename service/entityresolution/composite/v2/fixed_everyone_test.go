@@ -2,6 +2,8 @@ package composite
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/opentdf/platform/service/internal/chaindevice"
 	"github.com/opentdf/platform/service/internal/denyreason"
 	"github.com/opentdf/platform/service/internal/publishingstatus"
+	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/logger/audit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,6 +162,43 @@ func TestEveryAccount_PublishingStoppedKeepsReading(t *testing.T) {
 	}
 }
 
+// The publish conditions apply whichever source is listed first for a value:
+// one that reads it beside its owner changes neither.
+func TestEveryAccount_PublishConditionsWhateverTheOrder(t *testing.T) {
+	const ownOfficial, ownPurchase = officialDef + "/value/" + moderatorAccount, purchaseDef + "/value/" + moderatorAccount
+	sc := reviewConfig()
+	sc.Grants = []string{moderationDefinition, officialDef, purchaseDef}
+	reviews := &fakeReviews{open: map[string]string{ownOfficial: "r-1", ownPurchase: "r-1"}}
+	review := sourceOf(sc, newReviewSource(sc.Grants, reviews, logger.CreateTestLogger()))
+	owners := []configuredSource{pepIdentityCore(), officialWith(bothOn), purchaseConfigured()}
+	entitled := moderatorClaims("moderator")
+	entitled["arkavo_entitlements"] = accountClaims(moderatorAccount, publishValue)["arkavo_entitlements"]
+
+	for order, sources := range map[string][]configuredSource{
+		"review first": append([]configuredSource{review}, owners...),
+		"review last":  append(slices.Clone(owners), review),
+	} {
+		for name, tc := range map[string]struct {
+			claims map[string]any
+			status error
+			want   bool
+		}{
+			"creator":             {entitled, nil, true},
+			"suspended creator":   {entitled, suspended(), false},
+			"without entitlement": {moderatorClaims("moderator"), nil, false},
+		} {
+			svc := newTestService(t, pepConfig(), verifiersFor(&fakeVerifier{}), sources, nil)
+			svc.publishing = fakePublishing{err: tc.status}
+			pdp := pdpFor(t, svc, patreonPolicy)
+			for _, fqn := range []string{ownOfficial, ownPurchase} {
+				id := tokenIdentifier(signCWT(t, tc.claims))
+				assert.Equal(t, tc.want, permittedTo(t, pdp, "arks-media", "publish", id, fqn), "%s, %s: %s", order, name, fqn)
+				assert.True(t, permittedTo(t, pdp, "arks-media", "read", id, fqn), "%s, %s: read %s", order, name, fqn)
+			}
+		}
+	}
+}
+
 // Reading depends on the reader alone, so what a creator sold stays open to
 // its buyers when the creator lapses or is suspended.
 func TestEveryAccount_ReadIgnoresPublishingStatus(t *testing.T) {
@@ -279,18 +319,27 @@ func TestEveryAccount_BothAudiencesAreNeeded(t *testing.T) {
 	}
 }
 
+// everyAccountConfig is validConfig with a fixed source of grants whose
+// options are opts, and arks to ask about suspensions.
+func everyAccountConfig(grants string, opts map[string]any, actions ...string) Config {
+	c := validConfig()
+	c.Constraints.PublishingStatus = publishingstatus.Config{
+		URL: "https://platform.example.com", IdentityURL: "https://identity.example.com",
+		ClientID: "c", ClientSecret: "s",
+	}
+	c.Sources = append(c.Sources, SourceConfig{
+		ID: "official", Type: typeFixed, Issuer: testIssuer,
+		Grants: []string{grants}, Actions: actions, Options: opts,
+	})
+	return c
+}
+
 func TestValidate_EveryAccount(t *testing.T) {
 	validate := func(read, publish any, values, publishers []any, actions ...string) error {
-		c := validConfig()
-		c.Sources = append(c.Sources, SourceConfig{
-			ID: "official", Type: typeFixed, Issuer: testIssuer,
-			Grants: []string{officialDef}, Actions: actions,
-			Options: map[string]any{
-				"values": values, "publishers": publishers,
-				"every_account_read": read, "every_account_publish": publish,
-			},
-		})
-		return c.Validate()
+		return everyAccountConfig(officialDef, map[string]any{
+			"values": values, "publishers": publishers,
+			"every_account_read": read, "every_account_publish": publish,
+		}, actions...).Validate()
 	}
 	listed := []any{officialAccount}
 	require.NoError(t, validate(true, true, listed, listed, "read", "publish"))
@@ -303,4 +352,87 @@ func TestValidate_EveryAccount(t *testing.T) {
 		"every_account_read needs every value to be an account ID")
 	require.ErrorContains(t, validate(true, true, listed, nil, "read"), "every_account_publish needs publish")
 	require.ErrorContains(t, validate("yes", false, listed, listed, "read", "publish"), "every_account_read")
+}
+
+// Without publishing_status nobody is asked whether a creator is suspended,
+// so every creator publishing needs it. Reading, or the listed publishers
+// alone, do not.
+func TestValidate_EveryAccountPublishNeedsPublishingStatus(t *testing.T) {
+	for _, tc := range []struct{ read, publish, refused bool }{
+		{true, true, true}, {true, false, false}, {false, false, false},
+	} {
+		c := everyAccountConfig(officialDef, map[string]any{
+			"values": []any{officialAccount}, "publishers": []any{officialAccount},
+			"every_account_read": tc.read, "every_account_publish": tc.publish,
+		}, "read", "publish")
+		require.NoError(t, c.Validate())
+		c.Constraints.PublishingStatus = publishingstatus.Config{}
+		if err := c.Validate(); tc.refused {
+			require.ErrorContains(t, err, "every_account_publish needs constraints.publishing_status")
+		} else {
+			require.NoError(t, err)
+		}
+	}
+}
+
+// The switches open values to every signed-in person, so only the definition
+// that means just that takes them.
+func TestValidate_EveryAccountOnlyOnOfficial(t *testing.T) {
+	for _, def := range []string{purchaseDef, creatorSelfDef, "https://example.com/attr/official"} {
+		for _, on := range []bool{true, false} {
+			err := everyAccountConfig(def, map[string]any{
+				"values": []any{officialAccount}, "every_account_read": on,
+			}, "read").Validate()
+			if on {
+				require.ErrorContains(t, err, "every_account_read and every_account_publish are only for "+officialDef, def)
+			} else {
+				require.NoError(t, err, def)
+			}
+		}
+	}
+	require.NoError(t, everyAccountConfig(strings.ToUpper(officialDef[:len("https://arkavo.net")])+"/attr/Official",
+		map[string]any{"values": []any{officialAccount}, "every_account_read": true}, "read").Validate(),
+		"definitions compare in lower case")
+}
+
+// The switches reach the running source from the config file.
+func TestRegister_EveryAccount(t *testing.T) {
+	const body = `      - id: official
+        type: fixed
+        issuer: https://identity.arkavo.net
+        grants: [https://arkavo.net/attr/official]
+        values: [` + officialAccount + `]
+        publishers: [` + officialAccount + `]
+        actions: [read, publish]
+%s    constraints:
+      publishing_status:
+        url: https://platform.example.com
+        identity_url: https://identity.example.com
+        client_id: c
+        client_secret: s
+`
+	const read, publish = "        every_account_read: true\n", "        every_account_publish: true\n"
+	for switches, want := range map[string][]source.Grant{
+		"": {{FQN: officialValue, Actions: []string{"read"}}},
+		read: {
+			{FQN: officialValue, Actions: []string{"read"}},
+			{FQN: viewerOfficial, Actions: []string{"read"}},
+			{FQN: soldOfficial, Actions: []string{"read"}},
+		},
+		read + publish: {
+			{FQN: officialValue, Actions: []string{"read"}},
+			{FQN: viewerOfficial, Actions: []string{"read", "publish"}},
+			{FQN: soldOfficial, Actions: []string{"read"}},
+		},
+	} {
+		svc, err := Register(loadServiceConfig(t, registerBody+fmt.Sprintf(body, switches)), testLogger(t))
+		require.NoError(t, err)
+		src := svc.sources[len(svc.sources)-1]
+		require.Equal(t, "official", src.id)
+		res, err := src.src.Resolve(t.Context(), source.Subject{
+			Kind: source.KindPerson, Trust: source.TrustVerified, AccountID: viewerAccount,
+		}, source.Query{Resources: []string{soldOfficial}})
+		require.NoError(t, err)
+		assert.Equal(t, want, res.Grants, switches)
+	}
 }

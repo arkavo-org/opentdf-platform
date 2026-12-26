@@ -11,7 +11,14 @@ import (
 	"github.com/opentdf/platform/service/entityresolution/source"
 )
 
-const typeFixed = "fixed"
+const (
+	typeFixed = "fixed"
+	// officialDefinition means "everyone signed in": the one definition the
+	// every_account switches may open.
+	officialDefinition = "https://arkavo.net/attr/official"
+)
+
+var errEveryAccountPublishNeedsArks = errors.New("every_account_publish needs constraints.publishing_status: without it nobody is asked whether a creator is suspended")
 
 // fixedOptions are a fixed source's own keys.
 type fixedOptions struct {
@@ -121,8 +128,10 @@ func decodeFixedOptions(opts map[string]any) (fixedOptions, error) {
 // validateFixed checks a fixed source: one definition, at least one value,
 // each a single lowercase path segment, read always granted, and publish
 // exactly when publishers are named, each an account ID among its values.
+// The every_account switches are only for officialDefinition;
 // every_account_read needs a source of account IDs, and every_account_publish
-// needs every_account_read and a source that grants publish. The lists stay
+// needs every_account_read and a source that grants publish (and
+// constraints.publishing_status, which Config.Validate checks). The lists stay
 // required beside them, so turning either off leaves a valid config.
 func (sc SourceConfig) validateFixed(owned map[string]bool) error {
 	if len(owned) != 1 {
@@ -135,6 +144,9 @@ func (sc SourceConfig) validateFixed(owned map[string]bool) error {
 	opts, err := decodeFixedOptions(sc.Options)
 	if err != nil {
 		return err
+	}
+	if (opts.EveryAccountRead || opts.EveryAccountPublish) && def != officialDefinition {
+		return fmt.Errorf("every_account_read and every_account_publish are only for %s, not %s", officialDefinition, def)
 	}
 	if len(opts.Values) == 0 {
 		return errors.New("a fixed source needs at least one value")
@@ -187,6 +199,17 @@ func (sc SourceConfig) validateFixed(owned map[string]bool) error {
 		}
 	}
 	return nil
+}
+
+// everyAccountPublishes reports whether sc is a fixed source with
+// every_account_publish on. validateFixed has refused options that do not
+// decode.
+func (sc SourceConfig) everyAccountPublishes() bool {
+	if sc.Type != typeFixed {
+		return false
+	}
+	opts, err := decodeFixedOptions(sc.Options)
+	return err == nil && opts.EveryAccountPublish
 }
 
 func lowerAll(in []string) []string {

@@ -35,9 +35,9 @@
       "freshness": {
         "route": "fixed-config",
         "source": "platform composite ERS fixed source \"content-category\"",
-        "refresh": "platform configuration reload / deployment",
+        "refresh": "platform restart (configuration is read once, at startup)",
         "expiry": "none (static per deployment)",
-        "revocation_delay": "next platform deployment"
+        "revocation_delay": "next platform restart"
       },
       "values": [
         {
@@ -138,9 +138,9 @@
       "freshness": {
         "route": "fixed-config",
         "source": "platform composite ERS fixed source \"official\" (configured values and publishers, or every account with every_account_read and every_account_publish), optionally narrowed by constraints.publishing_status on publish",
-        "refresh": "platform configuration reload / deployment",
-        "expiry": "none (static per deployment)",
-        "revocation_delay": "next platform deployment"
+        "refresh": "platform restart (configuration is read once, at startup)",
+        "expiry": "none (static while the platform runs)",
+        "revocation_delay": "next platform restart; publish also ends when the account's arkavo-creator/value/publish entitlement lapses or constraints.publishing_status reports it suspended"
       },
       "values": [],
       "notes": "Token claims never grant this definition; only platform config does. Semantic meaning is \"everyone signed in\" for the named account's catalog. Definitions combine as AND: a free item and the catalog carry official alone; a paid item carries official and purchase, or official, campaign and campaign-tier, and opens only for a person who meets every one. Read never depends on the publisher's entitlement or suspension."

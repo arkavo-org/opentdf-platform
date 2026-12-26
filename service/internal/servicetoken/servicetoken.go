@@ -33,6 +33,16 @@ const (
 // identity refuses this platform's client_id/client_secret.
 var ErrCredentialsRejected = errors.New("service token: identity rejected the client credentials")
 
+// ErrNoToken is a 200 answer without an access_token.
+var ErrNoToken = errors.New("service token: empty access_token")
+
+// StatusError is the token endpoint answering anything else but 200.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("service token: identity returned HTTP %d", e.Code)
+}
+
 // Secret keeps the client secret and the service CWT out of every rendering:
 // server.Config.LogValue logs the whole auth block.
 type Secret string
@@ -134,18 +144,18 @@ func (m *Minter) Token(ctx context.Context, fresh bool) (Secret, error) {
 	if err := m.doJSON(req, &body); err != nil {
 		var hse *httpStatusError
 		if errors.As(err, &hse) {
-			// Dropped as a type: the token endpoint's 404 or 403 says nothing
+			// Not passed on as this type: the token endpoint's 404 or 403 says nothing
 			// about the agent, and its 401 must not look like a stale CWT
 			// (a caller would retry it).
 			if hse.code == http.StatusUnauthorized || hse.code == http.StatusForbidden {
 				return "", fmt.Errorf("%w (HTTP %d)", ErrCredentialsRejected, hse.code)
 			}
-			return "", fmt.Errorf("service token: identity returned HTTP %d", hse.code)
+			return "", &StatusError{Code: hse.code}
 		}
 		return "", fmt.Errorf("service token: %w", err)
 	}
 	if body.AccessToken == "" {
-		return "", errors.New("service token: empty access_token")
+		return "", ErrNoToken
 	}
 	// Only a positive expires_in below the cap is used: a negative one would
 	// overflow to a lifetime of centuries once multiplied out.

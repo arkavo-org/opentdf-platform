@@ -72,6 +72,9 @@ type sealedGrant struct {
 	Actions []string `json:"actions"`
 	Source  string   `json:"source"`
 	Exp     int64    `json:"exp,omitempty"`
+	// ownValue: a source that gave it any action grants own values
+	// (capability.ownValue). Not sealed: read only while resolving.
+	ownValue bool
 }
 
 var (
