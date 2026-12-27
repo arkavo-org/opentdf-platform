@@ -21,7 +21,7 @@ logger:
 | Field | Meaning |
 | --- | --- |
 | `count` | Count catalog reads instead of logging them. Needs `clients`. |
-| `clients` | The catalog servers, written as the audit log names a caller (`client:<client id>`). |
+| `clients` | The catalog servers, exactly as `caller` names them in the decision audit events. A name that doesn't match is not an error: its reads are logged in full. |
 | `log_refusals` | **Affects privacy.** Writes refused catalog reads in full again, with the account and the catalog. Meant for the length of an investigation. Needs `count`. |
 | `omit_entitlements_for` | Callers whose permitted decisions are logged without the list of what the person holds. The line keeps the account, the resource, the time and the result; a refusal keeps everything. Works without `count`. |
 
@@ -88,6 +88,8 @@ written as `catalog reads` lines:
 
 ## What is not covered
 
+- **A person's own decision question.** `GetDecision` called with a person's token,
+  not through a catalog server, is logged in full whatever it asks about.
 - **Sign-in.** A request refused before it is read is logged as such. The line
   may name the caller, never a catalog: that isn't known yet.
 - **Other logs.** A proxy, the catalog server and a database keep their own.
