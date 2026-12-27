@@ -66,7 +66,7 @@ func CreateEntityChainsFromTokens(
 	return entityresolutionV2.CreateEntityChainsFromTokensResponse{EntityChains: entityChains}, nil
 }
 
-func EntityResolution(_ context.Context,
+func EntityResolution(ctx context.Context,
 	req *entityresolutionV2.ResolveEntitiesRequest, logger *logger.Logger,
 ) (entityresolutionV2.ResolveEntitiesResponse, error) {
 	payload := req.GetEntities()
@@ -86,7 +86,7 @@ func EntityResolution(_ context.Context,
 		default:
 			retrievedStruct, err := entityToStructPb(ident)
 			if err != nil {
-				logger.Error("unable to make entity struct", slog.String("error", err.Error()))
+				logger.ErrorContext(ctx, "unable to make entity struct", slog.String("error", err.Error()))
 				return entityresolutionV2.ResolveEntitiesResponse{}, connect.NewError(connect.CodeInternal, fmt.Errorf("unable to make entity struct: %w", err))
 			}
 			entityStruct = retrievedStruct

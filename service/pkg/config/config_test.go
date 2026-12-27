@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/opentdf/platform/service/logger/audit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -371,6 +372,7 @@ func TestLoad_Precedence(t *testing.T) {
 				assert.Equal(t, []string{"all"}, cfg.Mode)
 				assert.Equal(t, "info", cfg.Logger.Level)
 				assert.Equal(t, 8080, cfg.Server.Port)
+				assert.Equal(t, audit.CatalogReadsConfig{}, cfg.Logger.CatalogReads)
 			},
 		},
 		{
@@ -388,11 +390,22 @@ server:
   port: 9090
 logger:
   level: warn
+  catalog_reads:
+    count: true
+    clients: ["client:catalog-node"]
+    log_refusals: true
+    omit_entitlements_for: ["client:arks-media"]
 `,
 			asserts: func(t *testing.T, cfg *Config) {
 				// Values from file
 				assert.Equal(t, 9090, cfg.Server.Port)
 				assert.Equal(t, "warn", cfg.Logger.Level)
+				assert.Equal(t, audit.CatalogReadsConfig{
+					Count:               true,
+					Clients:             []string{"client:catalog-node"},
+					LogRefusals:         true,
+					OmitEntitlementsFor: []string{"client:arks-media"},
+				}, cfg.Logger.CatalogReads)
 				// Value from defaults
 				assert.Equal(t, []string{"all"}, cfg.Mode)
 			},

@@ -60,7 +60,7 @@ func (ers *ERSV2) ResolveEntities(
 		entityID := entityV2.GetEphemeralId()
 		if entityID == "" {
 			entityID = ent.EntityIDPrefix + strconv.Itoa(idx)
-			ers.logger.Warn("empty entity ID in request; using generated ID", slog.String("entity_id", entityID))
+			ers.logger.WarnContext(ctx, "empty entity ID in request; using generated ID", slog.String("entity_id", entityID))
 		}
 
 		var claimsMap types.JWTClaims
@@ -91,7 +91,7 @@ func (ers *ERSV2) ResolveEntities(
 		// Resolve entity using multi-strategy service
 		result, err := ers.service.ResolveEntity(ctx, entityID, claimsMap)
 		if err != nil {
-			ers.logger.Error("failed to resolve entity",
+			ers.logger.ErrorContext(ctx, "failed to resolve entity",
 				slog.String("entity_id", entityID),
 				slog.String("error", err.Error()))
 
@@ -101,7 +101,7 @@ func (ers *ERSV2) ResolveEntities(
 				"entity_id": entityID,
 			})
 			if structErr != nil {
-				ers.logger.Error("failed to create error struct", slog.String("error", structErr.Error()))
+				ers.logger.ErrorContext(ctx, "failed to create error struct", slog.String("error", structErr.Error()))
 				continue
 			}
 
@@ -116,7 +116,7 @@ func (ers *ERSV2) ResolveEntities(
 		// marker is never passed through (see RepresentationData)
 		resultStruct, structErr := structpb.NewStruct(multistrategy.RepresentationData(result))
 		if structErr != nil {
-			ers.logger.Error("failed to create result struct",
+			ers.logger.ErrorContext(ctx, "failed to create result struct",
 				slog.String("entity_id", entityID),
 				slog.String("error", structErr.Error()))
 			continue

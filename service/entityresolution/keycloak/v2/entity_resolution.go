@@ -182,21 +182,21 @@ func EntityResolution(ctx context.Context,
 			clientID := ident.GetClientId()
 			clients, err := retrieveClients(ctx, logger, clientID, kcConfig.Realm, svcCache, connector)
 			if err != nil {
-				logger.Error("error getting client info", slog.String("error", err.Error()))
+				logger.ErrorContext(ctx, "error getting client info", slog.String("error", err.Error()))
 				return entityresolutionV2.ResolveEntitiesResponse{},
 					connect.NewError(connect.CodeInternal, ErrGetRetrievalFailed)
 			}
 			var jsonEntities []*structpb.Struct
 			for _, client := range clients {
-				json, err := typeToGenericJSONMap(client, logger)
+				json, err := typeToGenericJSONMap(ctx, client, logger)
 				if err != nil {
-					logger.Error("error serializing entity representation!", slog.String("error", err.Error()))
+					logger.ErrorContext(ctx, "error serializing entity representation!", slog.String("error", err.Error()))
 					return entityresolutionV2.ResolveEntitiesResponse{},
 						connect.NewError(connect.CodeInternal, ErrCreationFailed)
 				}
 				mystruct, structErr := structpb.NewStruct(json)
 				if structErr != nil {
-					logger.Error("error making struct!", slog.String("error", structErr.Error()))
+					logger.ErrorContext(ctx, "error making struct!", slog.String("error", structErr.Error()))
 					return entityresolutionV2.ResolveEntitiesResponse{},
 						connect.NewError(connect.CodeInternal, ErrCreationFailed)
 				}
@@ -206,7 +206,7 @@ func EntityResolution(ctx context.Context,
 				// convert entity to json
 				entityStruct, err := entityToStructPb(ident)
 				if err != nil {
-					logger.Error("unable to make entity struct", slog.String("error", err.Error()))
+					logger.ErrorContext(ctx, "unable to make entity struct", slog.String("error", err.Error()))
 					return entityresolutionV2.ResolveEntitiesResponse{}, connect.NewError(connect.CodeInternal, ErrCreationFailed)
 				}
 				jsonEntities = append(jsonEntities, entityStruct)
@@ -252,11 +252,11 @@ func EntityResolution(ctx context.Context,
 				groups, groupErr := retrieveGroupsByEmail(ctx, logger, ident.GetEmailAddress(), kcConfig.Realm, svcCache, connector)
 				switch {
 				case groupErr != nil:
-					logger.Error("error getting group", slog.String("group", groupErr.Error()))
+					logger.ErrorContext(ctx, "error getting group", slog.String("group", groupErr.Error()))
 					return entityresolutionV2.ResolveEntitiesResponse{},
 						connect.NewError(connect.CodeInternal, ErrGetRetrievalFailed)
 				case len(groups) == 1:
-					logger.Info("group found for", slog.String("entity", ident.String()))
+					logger.InfoContext(ctx, "group found for", slog.String("entity", ident.String()))
 					group := groups[0]
 					expandedRepresentations, exErr := expandGroup(ctx, *group.ID, connector, &kcConfig, logger, svcCache)
 					if exErr != nil {
@@ -285,7 +285,7 @@ func EntityResolution(ctx context.Context,
 						// user not found -- add json entity to resp instead
 						entityStruct, err := entityToStructPb(ident)
 						if err != nil {
-							logger.Error("unable to make entity struct from email or username", slog.String("error", err.Error()))
+							logger.ErrorContext(ctx, "unable to make entity struct from email or username", slog.String("error", err.Error()))
 							return entityresolutionV2.ResolveEntitiesResponse{}, connect.NewError(connect.CodeInternal, ErrCreationFailed)
 						}
 						jsonEntities = append(jsonEntities, entityStruct)
@@ -298,7 +298,7 @@ func EntityResolution(ctx context.Context,
 					// user not found -- add json entity to resp instead
 					entityStruct, err := entityToStructPb(ident)
 					if err != nil {
-						logger.Error("unable to make entity struct from username", slog.String("error", err.Error()))
+						logger.ErrorContext(ctx, "unable to make entity struct from username", slog.String("error", err.Error()))
 						return entityresolutionV2.ResolveEntitiesResponse{}, connect.NewError(connect.CodeInternal, ErrCreationFailed)
 					}
 					jsonEntities = append(jsonEntities, entityStruct)
@@ -310,15 +310,15 @@ func EntityResolution(ctx context.Context,
 		}
 
 		for _, er := range keycloakEntities {
-			json, err := typeToGenericJSONMap(er, logger)
+			json, err := typeToGenericJSONMap(ctx, er, logger)
 			if err != nil {
-				logger.Error("error serializing entity representation!", slog.String("error", err.Error()))
+				logger.ErrorContext(ctx, "error serializing entity representation!", slog.String("error", err.Error()))
 				return entityresolutionV2.ResolveEntitiesResponse{},
 					connect.NewError(connect.CodeInternal, ErrCreationFailed)
 			}
 			mystruct, structErr := structpb.NewStruct(json)
 			if structErr != nil {
-				logger.Error("error making struct!", slog.String("error", structErr.Error()))
+				logger.ErrorContext(ctx, "error making struct!", slog.String("error", structErr.Error()))
 				return entityresolutionV2.ResolveEntitiesResponse{},
 					connect.NewError(connect.CodeInternal, ErrCreationFailed)
 			}
@@ -336,7 +336,7 @@ func EntityResolution(ctx context.Context,
 				AdditionalProps: jsonEntities,
 			},
 		)
-		logger.Debug("entities", slog.Any("resolved", resolvedEntities))
+		logger.DebugContext(ctx, "entities", slog.Any("resolved", resolvedEntities))
 	}
 
 	return entityresolutionV2.ResolveEntitiesResponse{
@@ -344,18 +344,18 @@ func EntityResolution(ctx context.Context,
 	}, nil
 }
 
-func typeToGenericJSONMap[Marshalable any](inputStruct Marshalable, logger *logger.Logger) (map[string]interface{}, error) {
+func typeToGenericJSONMap[Marshalable any](ctx context.Context, inputStruct Marshalable, logger *logger.Logger) (map[string]interface{}, error) {
 	// For now, since we dont' know the "shape" of the entity/user record or representation we will get from a specific entity store,
 	tmpDoc, err := json.Marshal(inputStruct)
 	if err != nil {
-		logger.Error("error marshalling input type!", slog.String("error", err.Error()))
+		logger.ErrorContext(ctx, "error marshalling input type!", slog.String("error", err.Error()))
 		return nil, err
 	}
 
 	var genericMap map[string]interface{}
 	err = json.Unmarshal(tmpDoc, &genericMap)
 	if err != nil {
-		logger.Error("could not deserialize generic entitlement context JSON input document!", slog.String("error", err.Error()))
+		logger.ErrorContext(ctx, "could not deserialize generic entitlement context JSON input document!", slog.String("error", err.Error()))
 		return nil, err
 	}
 
@@ -363,7 +363,7 @@ func typeToGenericJSONMap[Marshalable any](inputStruct Marshalable, logger *logg
 }
 
 func expandGroup(ctx context.Context, groupID string, kcConnector *Connector, kcConfig *Config, logger *logger.Logger, svcCache *cache.Cache) ([]*gocloak.User, error) {
-	logger.Info("expanding group", slog.String("group_id", groupID))
+	logger.InfoContext(ctx, "expanding group", slog.String("group_id", groupID))
 	var entityRepresentations []*gocloak.User
 
 	grp, err := retrieveGroupByID(ctx, logger, groupID, kcConfig.Realm, svcCache, kcConnector)

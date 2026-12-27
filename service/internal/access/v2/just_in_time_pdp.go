@@ -1,10 +1,12 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/opentdf/platform/service/internal/access/v2/obligations"
 	"github.com/opentdf/platform/service/internal/chaindevice"
 	"github.com/opentdf/platform/service/internal/chainsubject"
+	"github.com/opentdf/platform/service/internal/readcount"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/logger/audit"
 )
@@ -217,6 +220,7 @@ func (p *JustInTimePDP) GetDecision(
 			entitlements,
 			fulfillableObligationValueFQNs,
 			obligationDecision,
+			resources,
 			auditResourceDecisions,
 		)
 		return decision, nil
@@ -268,6 +272,7 @@ func (p *JustInTimePDP) GetDecision(
 			entitlements,
 			fulfillableObligationValueFQNs,
 			obligationDecision,
+			resources,
 			auditResourceDecisions,
 		)
 	}
@@ -553,9 +558,9 @@ func narrowEntityEntitlements(
 // token names. No verified actor ID starts with it.
 const unverifiedActorPrefix = "unverified:"
 
-// callerClientID is the authenticated client that asked for the decision, as
+// CallerClientID is the authenticated client that asked for the decision, as
 // the platform's own authentication recorded it, never a request header's word.
-func callerClientID(ctx context.Context) string {
+func CallerClientID(ctx context.Context) string {
 	id, err := ctxAuth.GetClientIDFromContext(ctx, true)
 	switch {
 	case errors.Is(err, ctxAuth.ErrConflictClientID):
@@ -597,6 +602,7 @@ func (p *JustInTimePDP) auditDecision(
 	entitlements map[string][]*policy.Action,
 	fulfillableObligationValueFQNs []string,
 	obligationDecision obligations.ObligationPolicyDecision,
+	resources []*authzV2.Resource,
 	auditResourceDecisions []ResourceDecision,
 ) {
 	// Determine audit decision result
@@ -605,13 +611,27 @@ func (p *JustInTimePDP) auditDecision(
 		auditDecision = audit.GetDecisionResultPermit
 	}
 
+	caller := CallerClientID(ctx)
+	reads := p.logger.Audit.CatalogReads()
+	if audit.ReadModeOf(ctx) == audit.ReadCounted && reads.AskedBy(caller, action.GetName()) {
+		countReads(reads, actor, resources, auditResourceDecisions)
+	}
+	if audit.ReadModeOf(ctx) == audit.ReadCounted {
+		// The line, written only with refusals logged, says what was refused;
+		// what was permitted is in a count, here or in the key service.
+		auditResourceDecisions = slices.DeleteFunc(slices.Clone(auditResourceDecisions), func(d ResourceDecision) bool { return d.Passed })
+	}
+	if allPermitted && reads.OmitsEntitlements(caller) {
+		entitlements = nil
+	}
+
 	p.logger.Audit.GetDecisionV2(ctx, audit.GetDecisionV2EventParams{
 		EntityID:                       actor.id,
 		RequestEntityID:                actor.entityID,
 		SubjectVerified:                actor.verified,
 		AccountID:                      actor.subject.AccountID,
 		Issuer:                         actor.subject.Issuer,
-		Caller:                         callerClientID(ctx),
+		Caller:                         caller,
 		ActionName:                     action.GetName(),
 		Decision:                       auditDecision,
 		Entitlements:                   entitlements,
@@ -619,4 +639,24 @@ func (p *JustInTimePDP) auditDecision(
 		ObligationsSatisfied:           obligationDecision.AllObligationsSatisfied,
 		ResourceDecisions:              auditResourceDecisions,
 	})
+}
+
+// countReads counts a catalog server's question, one read for each resource.
+// resources and decisions are in the same order.
+func countReads(reads *audit.CatalogReads, actor auditedActor, resources []*authzV2.Resource, decisions []ResourceDecision) {
+	account := ""
+	if actor.verified {
+		// One account may have several subjects.
+		account = strings.ToLower(cmp.Or(actor.subject.AccountID, actor.subject.Sub))
+	}
+	for i, decision := range decisions {
+		read := readcount.Read{Kind: readcount.KindCatalog, Result: readcount.ResultAllowed, Account: account}
+		if !decision.Passed {
+			read.Result, read.Reason = readcount.ResultRefused, decision.DenyReason
+		}
+		if i < len(resources) {
+			read.Creator = readcount.Creator(resources[i].GetAttributeValues().GetFqns())
+		}
+		reads.Record(read)
+	}
 }

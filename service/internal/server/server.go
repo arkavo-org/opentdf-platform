@@ -282,7 +282,10 @@ func NewOpenTDFServer(config Config, logger *logger.Logger, cacheManager *cache.
 		connectAuthInt = authN.ConnectUnaryServerInterceptor()
 	}
 
-	connectRPCIpc, err := newConnectRPC(config, ipcAuthInt, config.ExtraIPCInterceptors, logger)
+	// Only here: a counted read's mark is believed from this process alone.
+	ipcInts := append([]connect.Interceptor{audit.CountedReadServerInterceptor()}, config.ExtraIPCInterceptors...)
+
+	connectRPCIpc, err := newConnectRPC(config, ipcAuthInt, ipcInts, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connect rpc ipc server: %w", err)
 	}
@@ -552,7 +555,7 @@ func (s inProcessServer) Conn() *sdk.ConnectRPCConnection {
 	}
 
 	// Add audit interceptor
-	clientInterceptors = append(clientInterceptors, sdkAudit.MetadataAddingConnectInterceptor())
+	clientInterceptors = append(clientInterceptors, sdkAudit.MetadataAddingConnectInterceptor(), audit.CountedReadClientInterceptor())
 
 	// Add IPC metadata transfer interceptor (transfers gRPC metadata to Connect headers)
 	clientInterceptors = append(clientInterceptors, auth.IPCMetadataClientInterceptor(s.logger))

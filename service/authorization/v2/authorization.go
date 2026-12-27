@@ -303,6 +303,8 @@ func (as *Service) GetEntitlements(ctx context.Context, req *connect.Request[aut
 
 // GetDecision for an entity chain and an action on a single resource
 func (as *Service) GetDecision(ctx context.Context, req *connect.Request[authzV2.GetDecisionRequest]) (*connect.Response[authzV2.GetDecisionResponse], error) {
+	read := as.beginCatalogRead(ctx, req.Msg.GetAction())
+	defer read.end()
 	as.logger.DebugContext(ctx, "getting decision")
 
 	ctx, span := as.Start(ctx, "GetDecision")
@@ -344,11 +346,14 @@ func (as *Service) GetDecision(ctx context.Context, req *connect.Request[authzV2
 	resp := &authzV2.GetDecisionResponse{
 		Decision: resourceDecisions[0],
 	}
+	read.answer()
 	return connect.NewResponse(resp), nil
 }
 
 // GetDecisionMultiResource for an entity chain and action on multiple resources
 func (as *Service) GetDecisionMultiResource(ctx context.Context, req *connect.Request[authzV2.GetDecisionMultiResourceRequest]) (*connect.Response[authzV2.GetDecisionMultiResourceResponse], error) {
+	read := as.beginCatalogRead(ctx, req.Msg.GetAction())
+	defer read.end()
 	as.logger.DebugContext(ctx, "getting decision multi resource")
 
 	ctx, span := as.Start(ctx, "GetDecisionMultiResource")
@@ -393,11 +398,18 @@ func (as *Service) GetDecisionMultiResource(ctx context.Context, req *connect.Re
 		ResourceDecisions: resourceDecisions,
 	}
 
+	read.answer()
 	return connect.NewResponse(resp), nil
 }
 
 // GetDecisionBulk for multiple requests, each comprising a combination of entity chain, action, and one or more resources
 func (as *Service) GetDecisionBulk(ctx context.Context, req *connect.Request[authzV2.GetDecisionBulkRequest]) (*connect.Response[authzV2.GetDecisionBulkResponse], error) {
+	actions := make([]*policy.Action, len(req.Msg.GetDecisionRequests()))
+	for i, r := range req.Msg.GetDecisionRequests() {
+		actions[i] = r.GetAction()
+	}
+	read := as.beginCatalogRead(ctx, actions...)
+	defer read.end()
 	as.logger.DebugContext(ctx, "getting decision bulk")
 
 	ctx, span := as.Start(ctx, "GetDecisionBulk")
@@ -446,6 +458,7 @@ func (as *Service) GetDecisionBulk(ctx context.Context, req *connect.Request[aut
 	rsp := &authzV2.GetDecisionBulkResponse{
 		DecisionResponses: decisionResponses,
 	}
+	read.answer()
 	return connect.NewResponse(rsp), nil
 }
 
