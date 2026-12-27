@@ -88,6 +88,9 @@ func (tx *auditTransaction) logClose(ctx context.Context, logger *slog.Logger, s
 	defer tx.mu.Unlock()
 	for _, event := range tx.events {
 		auditEvent := event.event
+		// By its own result: a permitted read stays unwritten when the
+		// request fails afterwards.
+		written := tx.writes(auditEvent)
 
 		if !success {
 			auditEvent.Action.Result = ActionResultCancel
@@ -100,7 +103,7 @@ func (tx *auditTransaction) logClose(ctx context.Context, logger *slog.Logger, s
 			auditEvent.EventMetaData["cancellation_error"] = err.Error()
 		}
 
-		if !tx.writes(auditEvent) {
+		if !written {
 			continue
 		}
 

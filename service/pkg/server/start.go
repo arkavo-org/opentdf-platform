@@ -110,14 +110,24 @@ func Start(f ...StartOptions) error {
 	}
 
 	slog.Debug("configuring logger")
-	logger, stopCounting, err := newPlatformLogger(cfg)
+	return withPlatformLogger(cfg, func(logger *logger.Logger) error {
+		return run(ctx, startConfig, cfg, logger)
+	})
+}
+
+// withPlatformLogger runs do, and writes the last counts of catalog reads after
+// it, so after do has stopped its servers.
+func withPlatformLogger(cfg *config.Config, do func(*logger.Logger) error) error {
+	log, stopCounting, err := newPlatformLogger(cfg)
 	if err != nil {
 		return err
 	}
-	// Deferred before the servers' own stop, so it runs after it and writes
-	// the last counts.
 	defer stopCounting()
+	return do(log)
+}
 
+// run serves the platform as cfg says until it is told to stop.
+func run(ctx context.Context, startConfig StartConfig, cfg *config.Config, logger *logger.Logger) error {
 	// Set default for places we can't pass the logger
 	slog.SetDefault(logger.Logger)
 
@@ -346,7 +356,7 @@ func waitForShutdownSignal() {
 
 // errCatalogReadsMode refuses catalog read counting in a process that calls
 // another for part of a read, or serves one: the other's log would name it.
-var errCatalogReadsMode = errors.New("logger.catalog_reads: count needs core, entityresolution and kas in one process")
+var errCatalogReadsMode = errors.New("logger.catalog_reads: count needs authorization, entityresolution and kas in one process")
 
 // newPlatformLogger returns the process's logger with the catalog read settings
 // applied and their counter running, and what stops the counter and writes the
@@ -376,14 +386,21 @@ func newPlatformLogger(cfg *config.Config) (*logger.Logger, func(), error) {
 	return log, reads.Start(), nil
 }
 
-// runsEveryReadService reports whether mode runs every service that takes part
+// runsEveryReadService reports whether modes runs every service that takes part
 // in a catalog read.
-func runsEveryReadService(mode []string) bool {
-	if slices.Contains(mode, serviceregistry.ModeALL.String()) {
-		return true
+func runsEveryReadService(modes []string) bool {
+	included, excluded, err := serviceregistry.ParseModesWithNegation(modes)
+	if err != nil {
+		return false
 	}
-	for _, m := range []serviceregistry.ModeName{serviceregistry.ModeCore, serviceregistry.ModeERS, serviceregistry.ModeKAS} {
-		if !slices.Contains(mode, m.String()) {
+	for _, s := range getServiceConfigurations() {
+		switch s.Name {
+		case ServiceKAS, ServiceEntityResolution, ServiceAuthorization:
+		default:
+			continue
+		}
+		runs := slices.ContainsFunc(s.Modes, func(m serviceregistry.ModeName) bool { return slices.Contains(included, m) })
+		if !runs || slices.Contains(excluded, s.Name.String()) {
 			return false
 		}
 	}

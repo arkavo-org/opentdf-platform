@@ -1,9 +1,11 @@
 package keycloak
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/opentdf/platform/protocol/go/entity"
 	entityresolutionV2 "github.com/opentdf/platform/protocol/go/entityresolution/v2"
 	"github.com/opentdf/platform/service/logger"
+	"github.com/opentdf/platform/service/logger/audit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -691,4 +694,35 @@ func Test_KCEntityResolutionNotFoundNotInferUsername(t *testing.T) {
 	entityNotFound := entityresolutionV2.EntityNotFoundError{Code: int32(codes.NotFound), Message: ErrGetRetrievalFailed.Error(), Entity: "randomuser"}
 	expectedError := connect.NewError(connect.Code(entityNotFound.GetCode()), ErrGetRetrievalFailed)
 	assert.Equal(t, expectedError, reserr)
+}
+
+// The lines of a counted catalog read don't say whom it was resolved for.
+func Test_KCEntityResolutionOfACountedReadNamesNoOne(t *testing.T) {
+	const email = "group1@sample.org"
+	server := testServer(
+		t, map[string]string{"email=group1%40sample.org&exact=true": "[]"},
+		map[string]string{"search=group1%40sample.org": `[{"id":"group1-uuid"}]`},
+		map[string]string{"group1-uuid": groupResp},
+		map[string]string{"group1-uuid": groupSubmemberResp},
+		nil, nil, 3600,
+	)
+	defer server.Close()
+	for _, counted := range []bool{true, false} {
+		out := &bytes.Buffer{}
+		log := &logger.Logger{Logger: slog.New(logger.NewContextHandler(slog.NewTextHandler(out, &slog.HandlerOptions{Level: logger.LevelTrace})))}
+		ctx := audit.ContextWithActorID(t.Context(), "someone")
+		if counted {
+			audit.MarkCounted(ctx, false)
+		}
+		_, err := EntityResolution(ctx, &entityresolutionV2.ResolveEntitiesRequest{Entities: []*entity.Entity{
+			{EphemeralId: "123456", EntityType: &entity.Entity_EmailAddress{EmailAddress: email}},
+		}}, testConfig(server), &Connector{token: &gocloak.JWT{AccessToken: "dummy_token"}, client: gocloak.NewClient(server.URL)}, log, nil)
+		require.NoError(t, err)
+		if counted {
+			assert.NotContains(t, out.String(), email)
+			assert.NotContains(t, out.String(), "group found")
+		} else {
+			assert.Contains(t, out.String(), email)
+		}
+	}
 }

@@ -265,3 +265,16 @@ func TestWhatAReadAddsIsBounded(t *testing.T) {
 		assert.LessOrEqual(t, len(key.creator), maxValueLen)
 	}
 }
+
+func TestEveryHourHasRoomForNewCreators(t *testing.T) {
+	c, out := newTest()
+	for i := range maxCells {
+		c.Record(allowed(fmt.Sprintf("%s-%d", creatorB, i), 1))
+	}
+	c.Flush()
+	for n := range Floor {
+		c.Record(allowed(creatorA, n))
+	}
+	c.Flush()
+	assert.Contains(t, out.text(), creatorA)
+}

@@ -23,9 +23,9 @@ logger:
 
 | Field | Meaning |
 | --- | --- |
-| `count` | Count catalog reads instead of logging them. Needs `clients`, and `core`, `entityresolution` and `kas` in one process (`mode: all`, or all three named): otherwise the platform does not start, because the other process would log the read in full. |
+| `count` | Count catalog reads instead of logging them. Needs `clients`, and the `authorization`, `entityresolution` and `kas` services in one process: `mode: all`, or `core`, `entityresolution` and `kas` together, with none of the three services excluded. Otherwise the platform does not start, because the other process would log the read in full. |
 | `clients` | The catalog servers, exactly as `caller` names them in the decision audit events. A name that doesn't match is not an error: its reads are logged in full. Needs `count`. |
-| `log_refusals` | **Affects privacy.** Writes refused catalog reads in full again, with the account and the catalog. Meant for the length of an investigation. Needs `count`. |
+| `log_refusals` | **Affects privacy.** Writes refused catalog reads in full again, with the account and the catalog. When a request is partly refused, its refusals are written in full; what was permitted is still only counted. Meant for the length of an investigation. Needs `count`. |
 | `omit_entitlements_for` | Callers whose permitted decisions are logged without the list of what the person holds. The line keeps the account, the resource, the time and the result; a refusal keeps everything. Only the audit line is shortened: `DEBUG` lines still list what the person holds. Works without `count`. |
 
 They are read at startup. A change needs a restart.
@@ -59,8 +59,7 @@ recording that was taken down is logged in full, because its policy has further
 members.
 
 **A publisher must not seal a recording with a policy of only `uuid` and
-`body`:** its key requests would be counted as a catalog's, also after it was
-taken down.
+`body`:** its key requests would be counted as a catalog's.
 
 **Before a new kind of audience attribute is used in a catalog, add it to the
 platform's list and install that version first.** Until then, every request
@@ -73,7 +72,8 @@ For a counted request:
 - no audit event, whether it was allowed, refused, failed or cancelled;
 - for a key request that was invalid, or that a rewrap check stopped, one
   `catalog key request failed` line with the account and a fixed reason. It does
-  not say what was asked for;
+  not say what was asked for, and has no request ID. One invalid key is enough,
+  also when the others in the request were released;
 - other lines only from WARN up, and only their level and message, without
   attributes, error text, request ID or account. This holds at every log level;
 - after a panic, one fixed message instead of the panic's text and stack. The
@@ -96,8 +96,12 @@ written as `catalog reads` lines:
 | `result` | `allowed`, `refused` or `error` |
 | `reason` | A fixed word, on refused reads that have one |
 | `creator` | The attribute value that stands for the creator |
-| `count` | Reads in that hour |
+| `count` | Requests in that hour, not openings (see below) |
 
+- For `key`, one opening of a catalog can be several requests. The Arkavo app asks
+  for the envelope in one and for the entries in groups of up to 8, so a first
+  opening of a catalog with 200 entries counts 26. Later openings ask only for
+  what changed or was refused before.
 - A line never names an account, and there is no count per account.
 - `creator` appears only when at least 5 different accounts are behind that
   line. Smaller numbers are added to a line without `creator`. Several sign-ins of
@@ -128,8 +132,12 @@ written as `catalog reads` lines:
 
 ## Consequences for operators
 
-- With all settings off, one thing still differs from earlier versions: the line
-  `no DPoP key provided` is written at `DEBUG`.
+- With all settings off, three things still differ from earlier versions:
+  - the line `no DPoP key provided` is written at `DEBUG`;
+  - the `catalog read logging` line is written at startup;
+  - the lines of the version 2 entity resolvers (Keycloak, multi-strategy and
+    claims) carry `request-id` and `actor-id`, so the account is now on lines that
+    did not have it.
 - Whether one person was allowed or refused a catalog can't be looked up
   afterwards. To investigate a report, set `log_refusals: true`, restart, let the
   person try again, then set it back and restart.
@@ -138,7 +146,7 @@ written as `catalog reads` lines:
 
 ## Rollback
 
-Remove `count`, `clients` and `log_refusals`, and restart: every read from then on is logged with its
-account again, as before. Going back to a version without this setting does the
+Remove `count`, `clients` and `log_refusals`, and restart: every read from then on
+is logged with its account again, as before. Going back to a version without this setting does the
 same, and that version ignores the setting. Neither brings back lines that were
 not written.

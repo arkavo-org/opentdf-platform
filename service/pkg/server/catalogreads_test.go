@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"io"
 	"os"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+var errStopped = errors.New("stopped")
 
 func countingConfig(mode ...string) *config.Config {
 	return &config.Config{Mode: mode, Logger: logger.Config{
@@ -39,12 +42,13 @@ func stdoutOf(t *testing.T, do func()) string {
 
 func TestStartupAppliesTheCatalogReadSettings(t *testing.T) {
 	out := stdoutOf(t, func() {
-		log, stop, err := newPlatformLogger(countingConfig("all"))
-		require.NoError(t, err)
-		reads := log.Audit.CatalogReads()
-		require.True(t, reads.Counts())
-		reads.Record(readcount.Read{Kind: readcount.KindKey, Result: readcount.ResultAllowed})
-		stop()
+		err := withPlatformLogger(countingConfig("all"), func(log *logger.Logger) error {
+			reads := log.Audit.CatalogReads()
+			require.True(t, reads.Counts())
+			reads.Record(readcount.Read{Kind: readcount.KindKey, Result: readcount.ResultAllowed})
+			return errStopped
+		})
+		require.ErrorIs(t, err, errStopped)
 	})
 	assert.Contains(t, out, `"msg":"catalog read logging","count":true,"clients":["client:catalog-node"],"log_refusals":false,"omit_entitlements_for":null`)
 	assert.Contains(t, out, `"msg":"catalog reads","kind":"key","result":"allowed","count":1`, "a stop writes what was counted")
@@ -70,6 +74,13 @@ func TestCountingNeedsEveryServiceInThisProcess(t *testing.T) {
 		{[]string{"all"}, true},
 		{[]string{"all", "test"}, true},
 		{[]string{"core", "entityresolution", "kas"}, true},
+		{[]string{"core", "kas", "entityresolution", "-policy"}, true},
+		{[]string{"all", "-policy"}, true},
+		{[]string{"all", "-kas"}, false},
+		{[]string{"all", "-entityresolution"}, false},
+		{[]string{"all", "-authorization"}, false},
+		{[]string{"all", "-kas", "-entityresolution"}, false},
+		{[]string{"core", "entityresolution", "kas", "-kas"}, false},
 		{[]string{"core", "entityresolution"}, false},
 		{[]string{"core", "kas"}, false},
 		{[]string{"core"}, false},

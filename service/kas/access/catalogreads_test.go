@@ -11,6 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,14 +22,23 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jwt"
 	authzV2 "github.com/opentdf/platform/protocol/go/authorization/v2"
+	"github.com/opentdf/platform/protocol/go/entity"
+	ersV2 "github.com/opentdf/platform/protocol/go/entityresolution/v2"
 	kaspb "github.com/opentdf/platform/protocol/go/kas"
 	otdf "github.com/opentdf/platform/sdk"
 	"github.com/opentdf/platform/sdk/sdkconnect"
+	authorizationV2 "github.com/opentdf/platform/service/authorization/v2"
+	"github.com/opentdf/platform/service/internal/server"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/logger/audit"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
+	"github.com/opentdf/platform/service/pkg/cache"
+	"github.com/opentdf/platform/service/pkg/config"
+	"github.com/opentdf/platform/service/pkg/serviceregistry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -587,4 +599,142 @@ func TestTheMissingDPoPKeyIsNoLongerNoted(t *testing.T) {
 		}
 	}
 	assert.Contains(t, lines, "no DPoP key provided")
+}
+
+func TestAFailedBatchIsOneError(t *testing.T) {
+	k := newCountingKAS(t, counted())
+	k.authz.err = errors.New("no answer")
+	_, counts := k.rewrap(
+		t, k.request(t, catalogPolicyBody(uuid.New(), creatorValue), "p1", "kao-1"),
+		k.request(t, catalogPolicyBody(uuid.New(), campaignOne), "p2", "kao-2"),
+	)
+	require.Len(t, counts, 1)
+	assert.Equal(t, "error", counts[0]["result"])
+	assert.InDelta(t, 1, counts[0]["count"], 0)
+}
+
+func TestAFailedDecisionKeepsTheCallerOfABadKey(t *testing.T) {
+	k := newCountingKAS(t, counted())
+	k.authz.err = errors.New("no answer")
+	broken := k.request(t, catalogPolicyBody(uuid.New(), creatorValue), "p-2", "kao-2")
+	broken.GetKeyAccessObjects()[0].GetKeyAccessObject().WrappedKey = []byte("broken")
+	lines, _ := k.rewrap(t, k.request(t, catalogPolicyBody(uuid.New(), creatorValue), "p-1", "kao-1"), broken)
+	assertCallerOnly(t, lines)
+}
+
+func TestAReadBeforeTheTakedownListLoadedIsAnError(t *testing.T) {
+	k := newCountingKAS(t, counted())
+	k.takedowns = NewTakedownList(&fakeTakedownStore{}, TakedownsConfig{Table: "t"}, k.Logger)
+	lines, counts := k.rewrap(t, k.request(t, catalogPolicyBody(uuid.New(), creatorValue), "p", "kao"))
+	assertNames(t, lines, false)
+	assert.NotContains(t, lines, "AUDIT", "the caller is not at fault")
+	require.Len(t, counts, 1)
+	assert.Equal(t, "error", counts[0]["result"])
+	assert.NotContains(t, counts[0], "reason")
+}
+
+func TestATakedownWritesNoLineBesideAFailedKey(t *testing.T) {
+	down := uuid.New()
+	k := newCountingKAS(t, counted())
+	withLoadedTakedowns(t, k.Provider, down.String())
+	broken := k.request(t, catalogPolicyBody(uuid.New(), creatorValue), "p2", "kao-2")
+	broken.GetKeyAccessObjects()[0].GetKeyAccessObject().WrappedKey = []byte("broken")
+	lines, counts := k.rewrap(t, k.request(t, catalogPolicyBody(down, creatorValue), "p1", "kao-1"), broken)
+	assertCallerOnly(t, lines, down)
+	assert.NotContains(t, lines, "refused")
+	assert.Len(t, counts, 2)
+}
+
+// viewerERS answers for viewer, who holds campaignOne.
+type viewerERS struct {
+	sdkconnect.EntityResolutionServiceClientV2
+}
+
+func (viewerERS) CreateEntityChainsFromTokens(context.Context, *ersV2.CreateEntityChainsFromTokensRequest) (*ersV2.CreateEntityChainsFromTokensResponse, error) {
+	return &ersV2.CreateEntityChainsFromTokensResponse{EntityChains: []*entity.EntityChain{{
+		EphemeralId: "rewrap-token", Entities: []*entity.Entity{{EphemeralId: viewer, Category: entity.Entity_CATEGORY_SUBJECT}},
+	}}}, nil
+}
+
+func (viewerERS) ResolveEntities(context.Context, *ersV2.ResolveEntitiesRequest) (*ersV2.ResolveEntitiesResponse, error) {
+	return &ersV2.ResolveEntitiesResponse{EntityRepresentations: []*ersV2.EntityRepresentation{{
+		OriginalId:         viewer,
+		DirectEntitlements: []*ersV2.DirectEntitlement{{AttributeValueFqn: campaignOne, Actions: []string{"read"}}},
+	}}}, nil
+}
+
+// withRealDecisions answers k's questions with the authorization service, called
+// through the in-process server as in the platform.
+func (k *countingKAS) withRealDecisions(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "policy.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`
+namespaces:
+  - name: patreon.arkavo.com
+attributes:
+  - namespace: patreon.arkavo.com
+    name: campaign
+    rule: anyOf
+    values: []
+`), 0o600))
+	s, err := server.NewOpenTDFServer(server.Config{
+		WellKnownConfigRegister: func(string, any) error { return nil },
+	}, k.Logger, &cache.Manager{})
+	require.NoError(t, err)
+	authz := authorizationV2.NewRegistration()
+	service, _ := authz.RegisterFunc(serviceregistry.RegistrationParams{
+		Config: config.ServiceConfig{"policy_file": path, "allow_direct_entitlements": true},
+		Logger: k.Logger.With("namespace", "authorization"),
+		OTDF:   s,
+		SDK:    &otdf.SDK{EntityResolutionV2: viewerERS{}},
+		Tracer: noop.NewTracerProvider().Tracer(""),
+	})
+	// What the authentication interceptor, off here, adds.
+	signedIn := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			return next(metadata.NewIncomingContext(ctx, metadata.Pairs(ctxAuth.ClientIDKey, viewer)), req)
+		}
+	})
+	route, handler := authz.ConnectRPCFunc(service, append(slices.Clone(s.ConnectRPCInProcess.Interceptors), connect.WithInterceptors(signedIn))...)
+	s.ConnectRPCInProcess.Mux.Handle(route, handler)
+	conn := s.ConnectRPCInProcess.Conn()
+	k.SDK = &otdf.SDK{AuthorizationV2: sdkconnect.NewAuthorizationServiceClientV2ConnectWrapper(conn.Client, conn.Endpoint, conn.Options...)}
+}
+
+func TestAFailedKeyBesideARealDecisionNamesOnlyTheCaller(t *testing.T) {
+	const notHeld = "https://patreon.arkavo.com/attr/campaign/value/1234567999"
+	for name, tc := range map[string]struct {
+		value, result string
+		refusals      bool
+	}{
+		"allowed":                       {campaignOne, "allowed", false},
+		"refused":                       {notHeld, "refused", false},
+		"allowed, with refusals logged": {campaignOne, "allowed", true},
+		"refused, with refusals logged": {notHeld, "refused", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := counted()
+			cfg.LogRefusals = tc.refusals
+			k := newCountingKAS(t, cfg)
+			k.withRealDecisions(t)
+			good, bad := uuid.New(), uuid.New()
+			broken := k.request(t, catalogPolicyBody(bad, creatorValue), "p-2", "kao-2")
+			broken.GetKeyAccessObjects()[0].GetKeyAccessObject().WrappedKey = []byte("broken")
+			lines, counts := k.rewrap(t, k.request(t, catalogPolicyBody(good, tc.value), "p-1", "kao-1"), broken)
+
+			got := map[any]bool{}
+			for _, c := range counts {
+				got[c["result"]] = true
+			}
+			assert.Equal(t, map[any]bool{tc.result: true, "error": true}, got)
+			if tc.refusals && tc.result == "refused" {
+				assert.Contains(t, lines, `"msg":"decision"`, "the refused question, in full")
+				assert.Contains(t, lines, good.String())
+				return
+			}
+			assertCallerOnly(t, lines, good, bad)
+			assert.NotContains(t, lines, "request-id")
+			assert.NotContains(t, lines, "requestID")
+		})
+	}
 }

@@ -93,11 +93,16 @@ func (r *catalogRead) end(ctx context.Context, results policyKAOResults) {
 	}
 }
 
+// invalid reports whether the request itself is at fault for the result.
+func (r kaoResult) invalid() bool {
+	return r.WasInvalid || (r.Error != nil && connect.CodeOf(r.Error) == connect.CodeInvalidArgument)
+}
+
 // isInvalid reports whether the request is at fault for a policy's missing
 // keys: one was refused as invalid, or the policy could not be handled at all.
 func isInvalid(kaos map[string]kaoResult) bool {
 	for _, kao := range kaos {
-		if kao.Error != nil && connect.CodeOf(kao.Error) == connect.CodeInvalidArgument {
+		if kao.invalid() {
 			return true
 		}
 	}

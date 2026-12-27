@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 
@@ -67,52 +66,81 @@ func TestCountedReadsStayWithinTheProcess(t *testing.T) {
 	assert.Equal(t, audit.ReadLogged, ask(t.Context(), outside.Client(), outside.URL))
 }
 
+// panicking serves a handler that marks its request and panics with value, and
+// returns what a caller gets and every line written.
+func panicking(t *testing.T, mark func(context.Context), value any, opts ...connect.ClientOption) (string, error) {
+	t.Helper()
+	var out syncBuffer
+	log := &logger.Logger{
+		Logger: slog.New(logger.NewContextHandler(slog.NewTextHandler(&out, nil))),
+		Audit:  audit.CreateAuditLogger(*slog.New(slog.NewTextHandler(&out, nil))),
+	}
+	s, err := NewOpenTDFServer(Config{
+		WellKnownConfigRegister: func(string, any) error { return nil },
+	}, log, &cache.Manager{})
+	require.NoError(t, err)
+	const procedure = "/test.Service/Do"
+	s.ConnectRPC.Mux.Handle(procedure, connect.NewUnaryHandler(procedure,
+		func(ctx context.Context, _ *connect.Request[emptypb.Empty]) (*connect.Response[emptypb.Empty], error) {
+			mark(ctx)
+			panic(value)
+		}, s.ConnectRPC.Interceptors...))
+
+	srv := httptest.NewUnstartedServer(s.HTTPServer.Handler)
+	srv.Config.ErrorLog = stdlog.New(&out, "", 0)
+	srv.Start()
+	transport := &http.Transport{Protocols: new(http.Protocols)}
+	transport.Protocols.SetUnencryptedHTTP2(true)
+	_, callErr := connect.NewClient[emptypb.Empty, emptypb.Empty](&http.Client{Transport: transport}, srv.URL+procedure, opts...).
+		CallUnary(t.Context(), connect.NewRequest(&emptypb.Empty{}))
+	transport.CloseIdleConnections()
+	srv.Close()
+	return out.String(), callErr
+}
+
+const panicMessage = "panic while handling a catalog read"
+
 // A panic while a catalog read is handled leaves a fixed message: net/http
 // would write its value and the caller's address.
 func TestAPanicInACountedReadWritesNoDetail(t *testing.T) {
 	const secret = "someone's catalog"
-	for name, tc := range map[string]struct {
-		mark func(context.Context)
-		full bool
-	}{
-		"counted":   {func(ctx context.Context) { audit.MarkCounted(ctx, false) }, false},
-		"undecided": {audit.MarkUndecided, false},
-		"logged":    {func(context.Context) {}, true},
+	for protocol, opts := range map[string][]connect.ClientOption{
+		"connect":  nil,
+		"grpc":     {connect.WithGRPC()},
+		"grpc-web": {connect.WithGRPCWeb()},
 	} {
-		t.Run(name, func(t *testing.T) {
-			var out syncBuffer
-			log := &logger.Logger{
-				Logger: slog.New(logger.NewContextHandler(slog.NewTextHandler(&out, nil))),
-				Audit:  audit.CreateAuditLogger(*slog.New(slog.NewTextHandler(&out, nil))),
-			}
-			s, err := NewOpenTDFServer(Config{
-				WellKnownConfigRegister: func(string, any) error { return nil },
-			}, log, &cache.Manager{})
-			require.NoError(t, err)
-			const procedure = "/test.Service/Do"
-			s.ConnectRPC.Mux.Handle(procedure, connect.NewUnaryHandler(procedure,
-				func(ctx context.Context, _ *connect.Request[emptypb.Empty]) (*connect.Response[emptypb.Empty], error) {
-					tc.mark(ctx)
-					panic(secret)
-				}, s.ConnectRPC.Interceptors...))
-
-			srv := httptest.NewUnstartedServer(s.HTTPServer.Handler)
-			srv.Config.ErrorLog = stdlog.New(&out, "", 0)
-			srv.Start()
-			_, err = connect.NewClient[emptypb.Empty, emptypb.Empty](srv.Client(), srv.URL+procedure).
-				CallUnary(t.Context(), connect.NewRequest(&emptypb.Empty{}))
-			require.Error(t, err)
-			srv.Close()
-
-			assert.Equal(t, tc.full, strings.Contains(out.String(), secret))
-			assert.Equal(t, tc.full, strings.Contains(out.String(), "127.0.0.1"))
-			if !tc.full {
+		for name, tc := range map[string]struct {
+			mark func(context.Context)
+			full bool
+		}{
+			"counted":   {func(ctx context.Context) { audit.MarkCounted(ctx, false) }, false},
+			"undecided": {audit.MarkUndecided, false},
+			"logged":    {func(context.Context) {}, true},
+		} {
+			t.Run(protocol+" "+name, func(t *testing.T) {
+				out, err := panicking(t, tc.mark, secret, opts...)
+				require.Error(t, err)
+				if tc.full {
+					assert.NotContains(t, out, panicMessage)
+					return
+				}
+				assert.NotContains(t, out, secret)
+				assert.NotContains(t, out, "127.0.0.1")
+				assert.Contains(t, out, panicMessage)
 				assert.Equal(t, connect.CodeInternal, connect.CodeOf(err))
 				assert.NotContains(t, err.Error(), secret)
-				assert.Contains(t, out.String(), "panic while handling a catalog read")
-			}
-		})
+				assert.Contains(t, err.Error(), "internal error")
+			})
+		}
 	}
+}
+
+// A handler that aborts its response on purpose still does.
+func TestAnAbortedCountedReadStaysAborted(t *testing.T) {
+	out, err := panicking(t, func(ctx context.Context) { audit.MarkCounted(ctx, false) }, http.ErrAbortHandler)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "internal error")
+	assert.NotContains(t, out, panicMessage)
 }
 
 type syncBuffer struct {

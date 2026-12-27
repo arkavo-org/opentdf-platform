@@ -1,11 +1,16 @@
 package audit
 
 import (
+	"bytes"
+	"context"
 	"log/slog"
+	"strings"
 	"testing"
 
+	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestCatalogReadsAreOffByDefault(t *testing.T) {
@@ -56,4 +61,26 @@ func TestLoggersMadeFromOneShareItsCatalogReads(t *testing.T) {
 	assert.Nil(t, l.CatalogReads())
 	l.SetCatalogReads(r)
 	assert.Same(t, r, l.With("namespace", "kas").CatalogReads())
+}
+
+// With refusals kept, a permitted event stays out of the log also when the
+// request panics afterwards.
+func TestAPermittedReadIsNotWrittenAfterAPanic(t *testing.T) {
+	for _, counted := range []bool{true, false} {
+		buf := &bytes.Buffer{}
+		l := slog.New(slog.NewJSONHandler(buf, nil))
+		func() {
+			defer func() { _ = recover() }()
+			_, _ = ContextServerInterceptor(l)(func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+				if counted {
+					MarkCounted(ctx, true)
+				}
+				CreateAuditLogger(*l).RewrapSuccess(ctx, RewrapAuditEventParams{KeyID: "permitted"})
+				CreateAuditLogger(*l).RewrapFailure(ctx, RewrapAuditEventParams{KeyID: "refused"})
+				panic("boom")
+			})(t.Context(), connect.NewRequest(&emptypb.Empty{}))
+		}()
+		assert.Equal(t, !counted, strings.Contains(buf.String(), "permitted"))
+		assert.Contains(t, buf.String(), "refused")
+	}
 }

@@ -84,6 +84,9 @@ type kaoResult struct {
 	Error    error
 	// TakenDown says that Error is a takedown's.
 	TakenDown bool
+	// WasInvalid says that Error replaced one for which the request itself
+	// was at fault.
+	WasInvalid bool
 
 	// Optional: Present for EC wrapped responses
 	EphemeralPublicKey  []byte
@@ -1023,12 +1026,16 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 		// The policy is now the one this KAO is bound to: apply the release
 		// checks to it before the access decision.
 		if reason, err := p.checkReleasable(policy, policyBinding); err != nil {
-			p.Logger.WarnContext(
-				ctx, "rewrap refused for policy",
-				slog.String("kao_id", kao.GetKeyAccessObjectId()),
-				slog.String("policy_uuid", policy.UUID.String()),
-				slog.String("reason", reason),
-			)
+			// A counted read's refusal is in its count: a line here would
+			// stand beside one that names the caller.
+			if audit.ReadModeOf(ctx) != audit.ReadCounted {
+				p.Logger.WarnContext(
+					ctx, "rewrap refused for policy",
+					slog.String("kao_id", kao.GetKeyAccessObjectId()),
+					slog.String("policy_uuid", policy.UUID.String()),
+					slog.String("reason", reason),
+				)
+			}
 			p.Logger.Audit.RewrapFailure(ctx, audit.RewrapAuditEventParams{
 				Policy:            ConvertToAuditKasPolicy(*policy),
 				TDFFormat:         auditTDFFormat,
@@ -1297,7 +1304,8 @@ func failAllKaos(reqs []*kaspb.UnsignedRewrapRequest_WithPolicyRequest, results 
 			continue
 		}
 		for _, kao := range req.GetKeyAccessObjects() {
-			failedKAORewrap(kaoResults, kao, err)
+			id := kao.GetKeyAccessObjectId()
+			kaoResults[id] = kaoResult{ID: id, Error: err, WasInvalid: kaoResults[id].invalid()}
 		}
 	}
 }
