@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -614,6 +615,11 @@ func (p *JustInTimePDP) auditDecision(
 	reads := p.logger.Audit.CatalogReads()
 	if audit.ReadModeOf(ctx) == audit.ReadCounted && reads.AskedBy(caller, action.GetName()) {
 		countReads(reads, actor, resources, auditResourceDecisions)
+	}
+	if audit.ReadModeOf(ctx) == audit.ReadCounted {
+		// The line, written only with refusals logged, says what was refused;
+		// what was permitted is in a count, here or in the key service.
+		auditResourceDecisions = slices.DeleteFunc(slices.Clone(auditResourceDecisions), func(d ResourceDecision) bool { return d.Passed })
 	}
 	if allPermitted && reads.OmitsEntitlements(caller) {
 		entitlements = nil

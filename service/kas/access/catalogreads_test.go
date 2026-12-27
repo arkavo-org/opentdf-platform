@@ -645,6 +645,61 @@ func TestATakedownWritesNoLineBesideAFailedKey(t *testing.T) {
 	assert.Len(t, counts, 2)
 }
 
+// A request logged in full keeps the line for a taken-down policy.
+func TestATakedownOfALoggedRequestKeepsItsWarning(t *testing.T) {
+	down := uuid.New()
+	k := newCountingKAS(t, audit.CatalogReadsConfig{})
+	withLoadedTakedowns(t, k.Provider, down.String())
+	lines, _ := k.rewrap(t, k.request(t, catalogPolicyBody(down, creatorValue), "p", "kao"))
+	i := strings.Index(lines, `"msg":"rewrap refused for policy"`)
+	require.Positive(t, i, lines)
+	line, _, _ := strings.Cut(lines[i:], "\n")
+	assert.Contains(t, line, down.String())
+}
+
+// With refusals logged, the decision line of a partly refused question lists
+// only what was refused.
+func TestAPartlyRefusedQuestionLogsOnlyItsRefusals(t *testing.T) {
+	const notHeld = "https://patreon.arkavo.com/attr/campaign/value/1234567999"
+	for _, counts := range []bool{true, false} {
+		cfg := audit.CatalogReadsConfig{}
+		if counts {
+			cfg = counted()
+			cfg.LogRefusals = true
+		}
+		k := newCountingKAS(t, cfg)
+		k.withRealDecisions(t)
+		lines, _ := k.rewrap(
+			t, k.request(t, catalogPolicyBody(uuid.New(), campaignOne), "p-1", "kao-1"),
+			k.request(t, catalogPolicyBody(uuid.New(), notHeld), "p-2", "kao-2"),
+		)
+		var results []bool
+		for l := range strings.Lines(lines) {
+			var line struct {
+				Msg   string `json:"msg"`
+				Audit struct {
+					EventMetaData struct {
+						ResourceDecisions []struct {
+							Passed bool `json:"passed"`
+						} `json:"resource_decisions"`
+					} `json:"eventMetaData"`
+				} `json:"audit"`
+			}
+			if json.Unmarshal([]byte(l), &line) != nil || line.Msg != "decision" {
+				continue
+			}
+			for _, d := range line.Audit.EventMetaData.ResourceDecisions {
+				results = append(results, d.Passed)
+			}
+		}
+		if counts {
+			assert.Equal(t, []bool{false}, results)
+		} else {
+			assert.ElementsMatch(t, []bool{true, false}, results)
+		}
+	}
+}
+
 // viewerERS answers for viewer, who holds campaignOne.
 type viewerERS struct {
 	sdkconnect.EntityResolutionServiceClientV2

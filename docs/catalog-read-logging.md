@@ -25,7 +25,7 @@ logger:
 | --- | --- |
 | `count` | Count catalog reads instead of logging them. Needs `clients`, and the `authorization`, `entityresolution` and `kas` services in one process: `mode: all`, or `core`, `entityresolution` and `kas` together, with none of the three services excluded. Otherwise the platform does not start, because the other process would log the read in full. |
 | `clients` | The catalog servers, exactly as `caller` names them in the decision audit events. A name that doesn't match is not an error: its reads are logged in full. Needs `count`. |
-| `log_refusals` | **Affects privacy.** Writes refused catalog reads in full again, with the account and the catalog. When a request is partly refused, its refusals are written in full; what was permitted is still only counted. Meant for the length of an investigation. Needs `count`. |
+| `log_refusals` | **Affects privacy.** Writes refused catalog reads in full again, with the account and the catalog. When a request is partly refused, its refusals are written in full; what was permitted is not listed, only counted. The decision line also lists what the person holds. Meant for the length of an investigation. Needs `count`. |
 | `omit_entitlements_for` | Callers whose permitted decisions are logged without the list of what the person holds. The line keeps the account, the resource, the time and the result; a refusal keeps everything. Only the audit line is shortened: `DEBUG` lines still list what the person holds. Works without `count`. |
 
 They are read at startup. A change needs a restart.
