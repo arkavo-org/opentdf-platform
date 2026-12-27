@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 )
@@ -15,6 +16,10 @@ type auditTransaction struct {
 	ContextData
 	events []pendingEvent
 	mu     sync.Mutex
+
+	// mode is a ReadMode: whether the request is a catalog read.
+	mode         atomic.Int32
+	keepRefusals atomic.Bool
 }
 
 func ContextWithActorID(ctx context.Context, actorID string) context.Context {

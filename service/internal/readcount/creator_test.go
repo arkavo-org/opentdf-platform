@@ -1,0 +1,43 @@
+package readcount
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestCreatorContent(t *testing.T) {
+	for _, v := range []string{
+		"https://arkavo.net/attr/official/value/x",
+		"https://arkavo.net/attr/purchase/value/x",
+		"https://patreon.arkavo.com/attr/campaign/value/1",
+		"https://patreon.arkavo.com/attr/campaign-tier/value/1_gold",
+		"HTTPS://arkavo.net/ATTR/official/value/X",
+	} {
+		assert.True(t, CreatorContent(v), v)
+	}
+	for _, v := range []string{
+		"",
+		"https://arkavo.net/attr/official",
+		"https://arkavo.net/attr/official/value/",
+		"https://arkavo.net/attr/official/value/x/y",
+		"https://arkavo.net/attr/officials/value/x",
+		"https://arkavo.net/attr/content-category/value/none",
+		"https://patreon.arkavo.com/attr/official/value/x",
+		"https://patreon.arkavo.com/attr/arkavo-creator/value/publish",
+		"https://example.com/?u=https://arkavo.net/attr/official/value/x",
+	} {
+		assert.False(t, CreatorContent(v), v)
+	}
+}
+
+func TestCreatorIsTheSameWhateverTheOrder(t *testing.T) {
+	official := "https://arkavo.net/attr/official/value/x"
+	purchase := "https://arkavo.net/attr/purchase/value/x"
+	campaign := "https://patreon.arkavo.com/attr/campaign/value/1"
+	tier := "https://patreon.arkavo.com/attr/campaign-tier/value/1_gold"
+	assert.Equal(t, official, Creator([]string{tier, campaign, purchase, official}))
+	assert.Equal(t, campaign, Creator([]string{tier, campaign}))
+	assert.Empty(t, Creator([]string{"https://arkavo.net/attr/content-category/value/none"}))
+	assert.Empty(t, Creator(nil))
+}

@@ -38,6 +38,8 @@ type Config struct {
 	Level  string `mapstructure:"level" json:"level" default:"info"`
 	Output string `mapstructure:"output" json:"output" default:"stdout"`
 	Type   string `mapstructure:"type" json:"type" default:"json"`
+	// CatalogReads is applied once for the whole process, at startup.
+	CatalogReads audit.CatalogReadsConfig `mapstructure:"catalog_reads" json:"catalog_reads"`
 }
 
 const (
@@ -74,7 +76,7 @@ func NewLogger(config Config) (*Logger, error) {
 		return nil, fmt.Errorf("invalid logger type: %s", config.Type)
 	}
 
-	sLogger = slog.New(&ContextHandler{handler})
+	sLogger = slog.New(NewContextHandler(handler))
 
 	// Audit logger will always log at the AUDIT level and be JSON formatted
 	auditLoggerHandler := slog.NewJSONHandler(w, &slog.HandlerOptions{

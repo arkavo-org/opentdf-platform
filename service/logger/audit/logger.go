@@ -34,6 +34,7 @@ var logLevelNames = map[slog.Leveler]string{
 
 type Logger struct {
 	logger *slog.Logger
+	reads  *CatalogReads
 }
 
 // Used to support custom log levels showing up with custom labels as well
@@ -65,6 +66,7 @@ func (a *Logger) With(key string, value string) *Logger {
 	return &Logger{
 		//nolint:sloglint // custom logger should support key/value pairs in With attributes
 		logger: a.logger.With(key, value),
+		reads:  a.reads,
 	}
 }
 
@@ -96,6 +98,10 @@ func (tx *auditTransaction) logClose(ctx context.Context, logger *slog.Logger, s
 				auditEvent.EventMetaData = make(auditEventMetadata)
 			}
 			auditEvent.EventMetaData["cancellation_error"] = err.Error()
+		}
+
+		if !tx.writes(auditEvent) {
+			continue
 		}
 
 		//nolint:sloglint // audit message is always just the verb
