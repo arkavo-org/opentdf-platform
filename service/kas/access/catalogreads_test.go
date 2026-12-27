@@ -87,8 +87,8 @@ func TestIsCatalogPolicy(t *testing.T) {
 		"not json":                `nope`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, ok := isCatalogPolicy(string(policyJSONBody(raw)))
-			assert.False(t, ok)
+			_, counted := isCatalogPolicy(string(policyJSONBody(raw)))
+			assert.False(t, counted)
 		})
 	}
 	_, ok = isCatalogPolicy("%%%")
@@ -103,22 +103,6 @@ type answeringAuthz struct {
 	err    error
 	panics bool
 	mode   audit.ReadMode
-}
-
-func (a *answeringAuthz) decide(r *authzV2.Resource) *authzV2.ResourceDecision {
-	d := authzV2.Decision_DECISION_DENY
-	if a.permit(r) {
-		d = authzV2.Decision_DECISION_PERMIT
-	}
-	return &authzV2.ResourceDecision{EphemeralResourceId: r.GetEphemeralId(), Decision: d}
-}
-
-func (a *answeringAuthz) asked(ctx context.Context) error {
-	a.mode = audit.ReadModeOf(ctx)
-	if a.panics {
-		panic(errors.New("boom " + viewer))
-	}
-	return a.err
 }
 
 func (a *answeringAuthz) GetDecision(ctx context.Context, req *authzV2.GetDecisionRequest) (*authzV2.GetDecisionResponse, error) {
@@ -137,6 +121,22 @@ func (a *answeringAuthz) GetDecisionMultiResource(ctx context.Context, req *auth
 		out.ResourceDecisions = append(out.ResourceDecisions, a.decide(r))
 	}
 	return out, nil
+}
+
+func (a *answeringAuthz) decide(r *authzV2.Resource) *authzV2.ResourceDecision {
+	d := authzV2.Decision_DECISION_DENY
+	if a.permit(r) {
+		d = authzV2.Decision_DECISION_PERMIT
+	}
+	return &authzV2.ResourceDecision{EphemeralResourceId: r.GetEphemeralId(), Decision: d}
+}
+
+func (a *answeringAuthz) asked(ctx context.Context) error {
+	a.mode = audit.ReadModeOf(ctx)
+	if a.panics {
+		panic(errors.New("boom " + viewer))
+	}
+	return a.err
 }
 
 func permitAll(*authzV2.Resource) bool  { return true }

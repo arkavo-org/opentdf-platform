@@ -174,7 +174,9 @@ func TestLinesAreWrittenOnTheClockHourOnly(t *testing.T) {
 		synctest.Wait()
 		lines := out.lines(t)
 		require.Len(t, lines, 1)
-		at, err := time.Parse(time.RFC3339Nano, lines[0]["time"].(string))
+		stamp, ok := lines[0]["time"].(string)
+		require.True(t, ok)
+		at, err := time.Parse(time.RFC3339Nano, stamp)
 		require.NoError(t, err)
 		assert.Zero(t, at.Minute())
 		assert.Zero(t, at.Second())
@@ -208,7 +210,9 @@ func TestCountsAreCompleteUnderConcurrentUse(t *testing.T) {
 	c.Flush()
 	total := 0.0
 	for _, l := range out.lines(t) {
-		total += l["count"].(float64)
+		count, ok := l["count"].(float64)
+		require.True(t, ok)
+		total += count
 	}
 	assert.InDelta(t, 2000, total, 0)
 }

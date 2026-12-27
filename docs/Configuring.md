@@ -104,6 +104,9 @@ Root level key `logger`
 | `type`   | The format of the log output.            | `json`   | OPENTDF_LOGGER_TYPE   |
 | `output` | Stream output for logs, stderr or stdout | `stdout` | OPENTDF_LOGGER_OUTPUT |
 
+`catalog_reads` (off by default) counts catalog reads per hour instead of logging
+each with its account. See [catalog-read-logging.md](catalog-read-logging.md).
+
 Example:
 
 ```yaml

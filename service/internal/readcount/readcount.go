@@ -134,7 +134,7 @@ func (c *Counter) Flush() {
 
 // Start writes the sums at the end of every clock hour until the returned
 // function is called, which writes what is left.
-func (c *Counter) Start() (stop func()) {
+func (c *Counter) Start() func() {
 	if c == nil {
 		return func() {}
 	}

@@ -99,17 +99,17 @@ func newCountingAuthz(t *testing.T, cfg audit.CatalogReadsConfig) *countingAuthz
 
 	buf := &bytes.Buffer{}
 	base := slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: logger.LevelTrace, ReplaceAttr: audit.ReplaceAttrAuditLevel})
-	l := &logger.Logger{Logger: slog.New(logger.NewContextHandler(base)), Audit: audit.CreateAuditLogger(*slog.New(base))}
+	log := &logger.Logger{Logger: slog.New(logger.NewContextHandler(base)), Audit: audit.CreateAuditLogger(*slog.New(base))}
 	counts, err := audit.NewCatalogReads(cfg, slog.New(base))
 	require.NoError(t, err)
-	l.Audit.SetCatalogReads(counts)
+	log.Audit.SetCatalogReads(counts)
 
 	ers := &readerERS{}
 	return &countingAuthz{
 		Service: &Service{
 			sdk:    &otdf.SDK{EntityResolutionV2: ers},
 			config: &Config{AllowDirectEntitlements: true},
-			logger: l.With("namespace", "authorization"),
+			logger: log.With("namespace", "authorization"),
 			Tracer: noop.NewTracerProvider().Tracer(""),
 			cache:  store,
 		},

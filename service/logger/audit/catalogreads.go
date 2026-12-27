@@ -60,7 +60,7 @@ func NewCatalogReads(cfg CatalogReadsConfig, logger *slog.Logger) (*CatalogReads
 
 // Start writes the counts on every clock hour until the returned function is
 // called, which writes what is left.
-func (r *CatalogReads) Start() (stop func()) {
+func (r *CatalogReads) Start() func() {
 	if r == nil {
 		return func() {}
 	}

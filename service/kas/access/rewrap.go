@@ -703,7 +703,7 @@ func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.Rewrap
 	}
 
 	catalog := p.beginCatalogRead(ctx, body.GetRequests(), entityInfo.EntityID)
-	defer catalog.end(nil)
+	defer catalog.end(ctx, nil)
 
 	resp := &kaspb.RewrapResponse{}
 
@@ -736,7 +736,7 @@ func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.Rewrap
 		p.Logger.WarnContext(ctx, "status 400, tdf3 rewrap failure", slog.Any("error", err))
 		return nil, err
 	}
-	catalog.end(results)
+	catalog.end(ctx, results)
 	addResultsToResponse(resp, results)
 
 	if isV1 {
@@ -899,7 +899,7 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 				failedKAORewrap(results, kao, err400("bad request"))
 				continue
 			}
-		case "mlkem-wrapped":
+		case keyTypeMLKEM:
 			if !p.Preview.MLKEMTDFEnabled {
 				p.Logger.WarnContext(ctx, "mlkem-wrapped not enabled")
 				failedKAORewrap(results, kao, err400("mlkem-wrapped not enabled"))
@@ -1054,7 +1054,7 @@ func countMLKEMKAOs(requests []*kaspb.UnsignedRewrapRequest_WithPolicyRequest) i
 	n := 0
 	for _, req := range requests {
 		for _, kao := range req.GetKeyAccessObjects() {
-			if kao.GetKeyAccessObject().GetKeyType() == "mlkem-wrapped" {
+			if kao.GetKeyAccessObject().GetKeyType() == keyTypeMLKEM {
 				n++
 			}
 		}

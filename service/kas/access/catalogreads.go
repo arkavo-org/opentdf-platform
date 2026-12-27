@@ -14,7 +14,6 @@ import (
 // catalogRead is one person's opening of catalogs, to be counted once per
 // creator and result. nil when the request is logged instead.
 type catalogRead struct {
-	ctx     context.Context
 	reads   *audit.CatalogReads
 	account string
 	// creators is the creator of each policy, by the request's policy ID.
@@ -46,18 +45,18 @@ func (p *Provider) beginCatalogRead(ctx context.Context, requests []*kaspb.Unsig
 		return nil
 	}
 	audit.MarkCounted(ctx, reads.LogsRefusals())
-	return &catalogRead{ctx: ctx, reads: reads, account: account, creators: creators}
+	return &catalogRead{reads: reads, account: account, creators: creators}
 }
 
 // end counts the request by its results. Only the first call counts, so a
-// deferred end(nil) counts a request that failed on the way as an error.
-func (r *catalogRead) end(results policyKAOResults) {
+// deferred end(ctx, nil) counts a request that failed on the way as an error.
+func (r *catalogRead) end(ctx context.Context, results policyKAOResults) {
 	if r == nil || r.ended {
 		return
 	}
 	r.ended = true
 	// A release check may have found that it is no catalog read.
-	if audit.ReadModeOf(r.ctx) != audit.ReadCounted {
+	if audit.ReadModeOf(ctx) != audit.ReadCounted {
 		return
 	}
 	type outcome struct{ creator, result string }
@@ -89,11 +88,15 @@ func readResult(kaos map[string]kaoResult) string {
 	return result
 }
 
+// keyTypeMLKEM is a key access object's type when its key is wrapped with
+// ML-KEM.
+const keyTypeMLKEM = "mlkem-wrapped"
+
 // onlyMLKEM reports whether req has keys and all are wrapped with ML-KEM.
 func onlyMLKEM(req *kaspb.UnsignedRewrapRequest_WithPolicyRequest) bool {
 	kaos := req.GetKeyAccessObjects()
 	for _, kao := range kaos {
-		if kao.GetKeyAccessObject().GetKeyType() != "mlkem-wrapped" {
+		if kao.GetKeyAccessObject().GetKeyType() != keyTypeMLKEM {
 			return false
 		}
 	}

@@ -35,7 +35,8 @@ func serve(t *testing.T, handle func(ctx context.Context, l *Logger)) string {
 		Audit:  audit.CreateAuditLogger(*slog.New(slog.NewJSONHandler(&buf, opts))),
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/test/Do", connect.NewUnaryHandler("/test/Do",
+	mux.Handle("/test/Do", connect.NewUnaryHandler(
+		"/test/Do",
 		func(ctx context.Context, _ *connect.Request[emptypb.Empty]) (*connect.Response[emptypb.Empty], error) {
 			handle(audit.ContextWithActorID(ctx, secretAccount), l)
 			return connect.NewResponse(&emptypb.Empty{}), nil
@@ -54,7 +55,11 @@ func serve(t *testing.T, handle func(ctx context.Context, l *Logger)) string {
 func everyLine(ctx context.Context, l *Logger) {
 	l = l.With("entity_id", secretAccount)
 	for _, level := range []slog.Level{LevelTrace, slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError} {
-		l.Log(ctx, level, "something happened", slog.String("hash", secretHash), slog.Any("error", errors.New(secretHash)))
+		l.Log(
+			ctx, level, "something happened",
+			slog.String("hash", secretHash),
+			slog.Any("error", errors.New(secretHash)),
+		)
 		l.WithGroup("g").Log(ctx, level, "something happened", slog.String("hash", secretHash))
 	}
 }
