@@ -1,0 +1,403 @@
+package access
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/mlkem"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+	"github.com/lestrrat-go/jwx/v2/jwa"
+	"github.com/lestrrat-go/jwx/v2/jwt"
+	authzV2 "github.com/opentdf/platform/protocol/go/authorization/v2"
+	kaspb "github.com/opentdf/platform/protocol/go/kas"
+	otdf "github.com/opentdf/platform/sdk"
+	"github.com/opentdf/platform/sdk/sdkconnect"
+	"github.com/opentdf/platform/service/logger"
+	"github.com/opentdf/platform/service/logger/audit"
+	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+const (
+	viewer       = "5a5a5a5a-1111-4111-8111-111111111111"
+	creatorValue = "https://arkavo.net/attr/official/value/c0c0c0c0-3333-4333-8333-333333333333"
+	campaignOne  = "https://patreon.arkavo.com/attr/campaign/value/1234567"
+	tierOne      = "https://patreon.arkavo.com/attr/campaign-tier/value/1234567_gold"
+	categoryNone = "https://arkavo.net/attr/content-category/value/none"
+)
+
+// catalogPolicyBody is a policy as a catalog's envelope and entries carry it.
+func catalogPolicyBody(id uuid.UUID, values ...string) []byte {
+	attrs := make([]string, len(values))
+	for i, v := range values {
+		attrs[i] = `{"attribute":"` + v + `","displayName":"","isDefault":false,"pubKey":"","kasUrl":""}`
+	}
+	return policyJSONBody(`{"uuid":"` + id.String() + `","body":{"dataAttributes":[` + strings.Join(attrs, ",") + `],"dissem":[]}}`)
+}
+
+func TestIsCatalogPolicy(t *testing.T) {
+	id := uuid.New()
+	for name, values := range map[string][]string{
+		"official":                     {creatorValue},
+		"official and purchase":        {creatorValue, strings.Replace(creatorValue, "official", "purchase", 1)},
+		"creator":                      {strings.Replace(creatorValue, "official", "creator", 1)},
+		"campaign":                     {campaignOne},
+		"campaign and tier":            {campaignOne, tierOne},
+		"entry of a checked recording": {campaignOne, tierOne, categoryNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			creator, ok := isCatalogPolicy(string(catalogPolicyBody(id, values...)))
+			assert.True(t, ok)
+			assert.Equal(t, values[0], creator)
+		})
+	}
+
+	attr := `{"attribute":"` + creatorValue + `"}`
+	head := `{"uuid":"` + id.String() + `",`
+	_, ok := isCatalogPolicy(string(policyJSONBody(head + `"body":{"dataAttributes":[` + attr + `]}}`)))
+	assert.True(t, ok, "dissem may be absent")
+
+	for name, raw := range map[string]string{
+		"another attribute":       head + `"body":{"dataAttributes":[` + attr + `,{"attribute":"https://arkavo.net/attr/other/value/x"}],"dissem":[]}}`,
+		"only a category":         head + `"body":{"dataAttributes":[{"attribute":"` + categoryNone + `"}],"dissem":[]}}`,
+		"no attribute":            head + `"body":{"dataAttributes":[],"dissem":[]}}`,
+		"null attributes":         head + `"body":{"dataAttributes":null,"dissem":[]}}`,
+		"empty body":              head + `"body":{}}`,
+		"no body":                 `{"uuid":"` + id.String() + `"}`,
+		"dissem":                  head + `"body":{"dataAttributes":[` + attr + `],"dissem":["someone"]}}`,
+		"media mark":              head + `"arkavo:media":{},"body":{"dataAttributes":[` + attr + `],"dissem":[]}}`,
+		"null mark":               head + `"arkavo:media":null,"body":{"dataAttributes":[` + attr + `],"dissem":[]}}`,
+		"any other member":        head + `"extra":1,"body":{"dataAttributes":[` + attr + `],"dissem":[]}}`,
+		"another member in body":  head + `"body":{"extra":1,"dataAttributes":[` + attr + `],"dissem":[]}}`,
+		"another member in value": head + `"body":{"dataAttributes":[{"attribute":"` + creatorValue + `","extra":1}],"dissem":[]}}`,
+		"member in another case":  head + `"Body":{"dataAttributes":[` + attr + `],"dissem":[]}}`,
+		"not a uuid":              `{"uuid":"x","body":{"dataAttributes":[` + attr + `],"dissem":[]}}`,
+		"repeated member":         head + `"body":{},"body":{"dataAttributes":[` + attr + `],"dissem":[]}}`,
+		"not json":                `nope`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ok := isCatalogPolicy(string(policyJSONBody(raw)))
+			assert.False(t, ok)
+		})
+	}
+	_, ok = isCatalogPolicy("%%%")
+	assert.False(t, ok, "not base64")
+}
+
+// answeringAuthz permits what permit says, or fails with err, and remembers
+// how the question arrived.
+type answeringAuthz struct {
+	sdkconnect.AuthorizationServiceClientV2
+	permit func(*authzV2.Resource) bool
+	err    error
+	panics bool
+	mode   audit.ReadMode
+}
+
+func (a *answeringAuthz) decide(r *authzV2.Resource) *authzV2.ResourceDecision {
+	d := authzV2.Decision_DECISION_DENY
+	if a.permit(r) {
+		d = authzV2.Decision_DECISION_PERMIT
+	}
+	return &authzV2.ResourceDecision{EphemeralResourceId: r.GetEphemeralId(), Decision: d}
+}
+
+func (a *answeringAuthz) asked(ctx context.Context) error {
+	a.mode = audit.ReadModeOf(ctx)
+	if a.panics {
+		panic(errors.New("boom " + viewer))
+	}
+	return a.err
+}
+
+func (a *answeringAuthz) GetDecision(ctx context.Context, req *authzV2.GetDecisionRequest) (*authzV2.GetDecisionResponse, error) {
+	if err := a.asked(ctx); err != nil {
+		return nil, err
+	}
+	return &authzV2.GetDecisionResponse{Decision: a.decide(req.GetResource())}, nil
+}
+
+func (a *answeringAuthz) GetDecisionMultiResource(ctx context.Context, req *authzV2.GetDecisionMultiResourceRequest) (*authzV2.GetDecisionMultiResourceResponse, error) {
+	if err := a.asked(ctx); err != nil {
+		return nil, err
+	}
+	out := &authzV2.GetDecisionMultiResourceResponse{}
+	for _, r := range req.GetResources() {
+		out.ResourceDecisions = append(out.ResourceDecisions, a.decide(r))
+	}
+	return out, nil
+}
+
+func permitAll(*authzV2.Resource) bool  { return true }
+func permitNone(*authzV2.Resource) bool { return false }
+
+type countingKAS struct {
+	*Provider
+	key    *mlkem.EncapsulationKey1024
+	buf    *bytes.Buffer
+	authz  *answeringAuthz
+	counts *audit.CatalogReads
+}
+
+// newCountingKAS is a key service with an ML-KEM key and catalog reads set as
+// cfg says, logging everything from TRACE up the way the platform's logger
+// does.
+func newCountingKAS(t *testing.T, cfg audit.CatalogReadsConfig) *countingKAS {
+	t.Helper()
+	p, dk := newMLKEMProvider(t, true)
+	k := countingWith(t, p, cfg)
+	k.key = dk.EncapsulationKey()
+	return k
+}
+
+func countingWith(t *testing.T, p *Provider, cfg audit.CatalogReadsConfig) *countingKAS {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	base := slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: logger.LevelTrace, ReplaceAttr: audit.ReplaceAttrAuditLevel})
+	p.Logger = &logger.Logger{Logger: slog.New(logger.NewContextHandler(base)), Audit: audit.CreateAuditLogger(*slog.New(base))}
+	counts, err := audit.NewCatalogReads(cfg, slog.New(base))
+	require.NoError(t, err)
+	p.Logger.Audit.SetCatalogReads(counts)
+	authz := &answeringAuthz{permit: permitAll}
+	p.SDK = &otdf.SDK{AuthorizationV2: authz}
+	return &countingKAS{Provider: p, buf: buf, authz: authz, counts: counts}
+}
+
+// request asks for one key, wrapped with ML-KEM, of a policy.
+func (k *countingKAS) request(t *testing.T, body []byte, policyID, kaoID string) *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+	t.Helper()
+	req := mlkemRewrapRequest(t, k.key, "mlkem1")
+	req.Policy = &kaspb.UnsignedRewrapRequest_WithPolicy{Id: policyID, Body: string(body)}
+	kao := req.GetKeyAccessObjects()[0]
+	kao.KeyAccessObjectId = kaoID
+	mac := hmac.New(sha256.New, []byte("0123456789abcdef0123456789abcdef"))
+	mac.Write(body)
+	kao.KeyAccessObject.PolicyBinding.Hash = base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	return req
+}
+
+func counted() audit.CatalogReadsConfig {
+	return audit.CatalogReadsConfig{Count: true, Clients: []string{"client:catalog-node"}}
+}
+
+// rewrap runs the whole Rewrap handler for viewer and returns every line it
+// wrote, then the counts.
+func (k *countingKAS) rewrap(t *testing.T, reqs ...*kaspb.UnsignedRewrapRequest_WithPolicyRequest) (string, []map[string]any) {
+	t.Helper()
+	body, err := protojson.Marshal(&kaspb.UnsignedRewrapRequest{ClientPublicKey: rsaPublic, Requests: reqs})
+	require.NoError(t, err)
+	tok := jwt.New()
+	require.NoError(t, tok.Set("requestBody", string(body)))
+	srt, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256, entityPrivateKey(t)))
+	require.NoError(t, err)
+	return k.rewrapSRT(t, string(srt))
+}
+
+func (k *countingKAS) rewrapSRT(t *testing.T, srt string) (string, []map[string]any) {
+	t.Helper()
+	k.buf.Reset()
+	bearer := jwt.New()
+	require.NoError(t, bearer.Set(jwt.SubjectKey, viewer))
+	ctx := audit.ContextWithActorID(t.Context(), viewer)
+	ctx = ctxAuth.ContextWithAuthNInfo(ctx, nil, bearer, "raw-bearer")
+	next := func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+		_, err := k.Rewrap(ctx, connect.NewRequest(&kaspb.RewrapRequest{SignedRequestToken: srt}))
+		return connect.NewResponse(&kaspb.RewrapResponse{}), err
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = audit.ContextServerInterceptor(k.Logger.Logger)(next)(ctx, connect.NewRequest(&kaspb.RewrapRequest{}))
+	}()
+	lines := k.buf.String()
+	k.buf.Reset()
+	k.counts.Flush()
+	var counts []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(k.buf.String()), "\n") {
+		if l == "" {
+			continue
+		}
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(l), &m))
+		assert.Equal(t, "catalog reads", m["msg"])
+		counts = append(counts, m)
+	}
+	assertNames(t, k.buf.String(), false)
+	return lines, counts
+}
+
+// assertNames checks whether out names the viewer or the catalog.
+func assertNames(t *testing.T, out string, want bool, policies ...uuid.UUID) {
+	t.Helper()
+	names := []string{viewer, "c0c0c0c0", "1234567"}
+	for _, id := range policies {
+		names = append(names, id.String())
+	}
+	found := false
+	for _, n := range names {
+		if !want {
+			assert.NotContains(t, out, n)
+		}
+		found = found || strings.Contains(out, n)
+	}
+	if want {
+		assert.True(t, found, "expected a full record")
+		assert.Contains(t, out, viewer)
+	}
+}
+
+func TestACatalogOpeningIsCountedNotLogged(t *testing.T) {
+	envelope, one, two := uuid.New(), uuid.New(), uuid.New()
+	for name, reqs := range map[string]func(k *countingKAS) []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		"envelope": func(k *countingKAS) []*kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+			return []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{k.request(t, catalogPolicyBody(envelope, creatorValue), "p", "kao")}
+		},
+		"entries": func(k *countingKAS) []*kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+			return []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+				k.request(t, catalogPolicyBody(one, campaignOne, tierOne, categoryNone), "p1", "kao-1"),
+				k.request(t, catalogPolicyBody(two, campaignOne, tierOne), "p2", "kao-2"),
+			}
+		},
+	} {
+		for outcome, set := range map[string]func(*answeringAuthz){
+			"allowed": func(*answeringAuthz) {},
+			"refused": func(a *answeringAuthz) { a.permit = permitNone },
+			"error":   func(a *answeringAuthz) { a.err = errors.New("failed for " + viewer + " on " + creatorValue) },
+			"panic":   func(a *answeringAuthz) { a.panics = true },
+		} {
+			t.Run(name+" "+outcome, func(t *testing.T) {
+				k := newCountingKAS(t, counted())
+				set(k.authz)
+				lines, counts := k.rewrap(t, reqs(k)...)
+
+				assertNames(t, lines, false, envelope, one, two)
+				assert.NotContains(t, lines, "AUDIT")
+				assert.Equal(t, audit.ReadCounted, k.authz.mode, "the decision asked for is counted too")
+				want := outcome
+				if outcome == "panic" {
+					want = "error"
+				}
+				require.Len(t, counts, 1)
+				assert.Equal(t, "key", counts[0]["kind"])
+				assert.Equal(t, want, counts[0]["result"])
+				assert.InDelta(t, 1, counts[0]["count"], 0, "one opening, however many keys")
+			})
+		}
+	}
+}
+
+func TestABrokenCatalogRequestNamesNoOne(t *testing.T) {
+	id := uuid.New()
+	k := newCountingKAS(t, counted())
+	req := k.request(t, catalogPolicyBody(id, creatorValue), "p-"+id.String(), "kao")
+	req.GetKeyAccessObjects()[0].GetKeyAccessObject().WrappedKey = []byte("broken")
+	lines, counts := k.rewrap(t, req)
+	assertNames(t, lines, false, id)
+	require.Len(t, counts, 1)
+	assert.Equal(t, "error", counts[0]["result"])
+
+	lines, counts = k.rewrapSRT(t, "not a token")
+	assertNames(t, lines, false, id)
+	assert.Empty(t, counts, "nothing says it was a catalog read")
+}
+
+func TestAnyOtherPolicyLogsTheWholeRequest(t *testing.T) {
+	envelope, recording := uuid.New(), uuid.New()
+	for name, body := range map[string][]byte{
+		"recording with a media mark": policyJSONBody(`{"uuid":"` + recording.String() + `","arkavo:media":{},"body":{"dataAttributes":[{"attribute":"` + creatorValue + `"}],"dissem":[]}}`),
+		"recording with no audience":  catalogPolicyBody(recording, categoryNone),
+		"licensed recording":          policyJSONBody(`{"uuid":"` + recording.String() + `","arkavo:components":[],"body":{"dataAttributes":[{"attribute":"` + creatorValue + `"}],"dissem":[]}}`),
+	} {
+		for _, withEnvelope := range []bool{false, true} {
+			t.Run(name, func(t *testing.T) {
+				k := newCountingKAS(t, counted())
+				reqs := []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{k.request(t, body, "p", "kao")}
+				if withEnvelope {
+					reqs = append(reqs, k.request(t, catalogPolicyBody(envelope, creatorValue), "p2", "kao-2"))
+				}
+				lines, counts := k.rewrap(t, reqs...)
+				assertNames(t, lines, true, recording)
+				assert.Contains(t, lines, recording.String())
+				assert.Contains(t, lines, "AUDIT")
+				if withEnvelope {
+					assert.Contains(t, lines, envelope.String())
+				}
+				assert.Empty(t, counts)
+			})
+		}
+	}
+}
+
+// Recordings from before the catalogs' ML-KEM keys may have a policy like a
+// catalog's: anything not wrapped with ML-KEM is logged.
+func TestAnOlderKeyLogsTheRequest(t *testing.T) {
+	id := uuid.New()
+	k := countingWith(t, takedownKAS(t), counted())
+	lines, counts := k.rewrap(t, requestWithBody(t, catalogPolicyBody(id, creatorValue), "p", "kao"))
+	assertNames(t, lines, true, id)
+	assert.Contains(t, lines, id.String())
+	assert.Contains(t, lines, "AUDIT")
+	assert.Empty(t, counts)
+}
+
+// A taken-down policy is a recording, whatever its policy looks like.
+func TestATakenDownPolicyIsLogged(t *testing.T) {
+	down := uuid.New()
+	k := newCountingKAS(t, counted())
+	withLoadedTakedowns(t, k.Provider, down.String())
+	lines, counts := k.rewrap(t, k.request(t, catalogPolicyBody(down, creatorValue), "p", "kao"))
+	assertNames(t, lines, true, down)
+	assert.Contains(t, lines, errWordContentRemoved)
+	assert.Contains(t, lines, down.String())
+	assert.Empty(t, counts)
+}
+
+func TestRefusedOpeningsAreLoggedOnlyWhenAsked(t *testing.T) {
+	id := uuid.New()
+	cfg := counted()
+	cfg.LogRefusals = true
+	k := newCountingKAS(t, cfg)
+	req := func() *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+		return k.request(t, catalogPolicyBody(id, creatorValue), "p", "kao")
+	}
+
+	lines, counts := k.rewrap(t, req())
+	assertNames(t, lines, false, id)
+	require.Len(t, counts, 1)
+
+	k.authz.permit = permitNone
+	lines, counts = k.rewrap(t, req())
+	assertNames(t, lines, true, id)
+	assert.Contains(t, lines, id.String())
+	require.Len(t, counts, 1)
+	assert.Equal(t, "refused", counts[0]["result"])
+}
+
+func TestWithTheSettingOffAnOpeningIsLogged(t *testing.T) {
+	id := uuid.New()
+	k := newCountingKAS(t, audit.CatalogReadsConfig{})
+	lines, counts := k.rewrap(t, k.request(t, catalogPolicyBody(id, creatorValue), "p", "kao"))
+	assertNames(t, lines, true, id)
+	assert.Empty(t, counts)
+}
+
+func TestTheMissingDPoPKeyIsNoLongerNoted(t *testing.T) {
+	k := newCountingKAS(t, audit.CatalogReadsConfig{})
+	lines, _ := k.rewrap(t, k.request(t, catalogPolicyBody(uuid.New(), creatorValue), "p", "kao"))
+	for _, l := range strings.Split(lines, "\n") {
+		if strings.Contains(l, "no DPoP key provided") {
+			assert.Contains(t, l, `"level":"DEBUG"`)
+		}
+	}
+	assert.Contains(t, lines, "no DPoP key provided")
+}

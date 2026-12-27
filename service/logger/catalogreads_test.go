@@ -110,9 +110,11 @@ func TestAnUndecidedRequestDoesNotNameItsCaller(t *testing.T) {
 	out := serve(t, func(ctx context.Context, l *Logger) {
 		audit.MarkUndecided(ctx)
 		l.InfoContext(ctx, "early line")
+		l.DebugContext(ctx, "the request", slog.String("body", secretHash))
 	})
 	assert.Contains(t, out, "early line")
 	assert.NotContains(t, out, secretAccount)
+	assert.NotContains(t, out, secretHash)
 }
 
 func TestARequestMarkedLoggedIsLoggedInFull(t *testing.T) {

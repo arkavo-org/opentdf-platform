@@ -107,7 +107,7 @@ const (
 	// its lines are written in full.
 	ReadLogged ReadMode = iota
 	// ReadUndecided is a request that may turn out to be a catalog read. Its
-	// lines don't name the caller yet.
+	// lines don't name the caller yet, and those below INFO are dropped.
 	ReadUndecided
 	// ReadCounted is a catalog read: no audit event is written, and other
 	// lines, from WARN up, are only their message.
@@ -180,5 +180,12 @@ func CountedReadServerInterceptor() connect.UnaryInterceptorFunc {
 			}
 			return next(ctx, req)
 		}
+	}
+}
+
+// Flush writes the counts so far.
+func (r *CatalogReads) Flush() {
+	if r != nil {
+		r.counter.Flush()
 	}
 }

@@ -357,7 +357,7 @@ func (p *Provider) extractSRTBody(ctx context.Context, headers http.Header, in *
 	srt := in.GetSignedRequestToken()
 	requireVerification := dpopJWK != nil
 	if !requireVerification {
-		p.Logger.InfoContext(ctx, "no DPoP key provided")
+		p.Logger.DebugContext(ctx, "no DPoP key provided")
 		// if we have no DPoP key it's for one of two reasons:
 		// 1. auth is disabled so we can't get a DPoP JWK
 		// 2. auth is enabled _but_ we aren't requiring DPoP
@@ -683,6 +683,10 @@ func getMapValue[Map ~map[K]V, K comparable, V any](m Map) *V {
 
 func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.RewrapRequest]) (*connect.Response[kaspb.RewrapResponse], error) {
 	in := req.Msg
+	if p.Logger.Audit.CatalogReads().Counts() {
+		// Until the policies are read, this may be a catalog read.
+		audit.MarkUndecided(ctx)
+	}
 	p.Logger.DebugContext(ctx, "REWRAP")
 
 	body, isV1, err := p.extractSRTBody(ctx, req.Header(), in)
@@ -697,6 +701,9 @@ func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.Rewrap
 		p.Logger.DebugContext(ctx, "no entity info", slog.Any("error", err))
 		return nil, err
 	}
+
+	catalog := p.beginCatalogRead(ctx, body.GetRequests(), entityInfo.EntityID)
+	defer catalog.end(nil)
 
 	resp := &kaspb.RewrapResponse{}
 
@@ -729,6 +736,7 @@ func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.Rewrap
 		p.Logger.WarnContext(ctx, "status 400, tdf3 rewrap failure", slog.Any("error", err))
 		return nil, err
 	}
+	catalog.end(results)
 	addResultsToResponse(resp, results)
 
 	if isV1 {
@@ -999,6 +1007,10 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 		// The policy is now the one this KAO is bound to: apply the release
 		// checks to it before the access decision.
 		if reason, err := p.checkReleasable(policy, policyBinding); err != nil {
+			if reason == errWordContentRemoved {
+				// Only recordings are taken down: log the request in full.
+				audit.MarkLogged(ctx)
+			}
 			p.Logger.WarnContext(
 				ctx, "rewrap refused for policy",
 				slog.String("kao_id", kao.GetKeyAccessObjectId()),

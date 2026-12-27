@@ -39,6 +39,10 @@ func (h *ContextHandler) Handle(ctx context.Context, r slog.Record) error {
 
 	contextData := audit.GetAuditDataFromContext(ctx)
 	if mode == audit.ReadUndecided {
+		// The lines below INFO quote the request.
+		if r.Level < slog.LevelInfo {
+			return nil
+		}
 		contextData.ActorID = ""
 	}
 

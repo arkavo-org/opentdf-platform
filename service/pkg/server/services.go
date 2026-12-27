@@ -170,6 +170,7 @@ func startServices(ctx context.Context, params startServicesParams) error {
 				newSvcLogger, err := logging.NewLogger(newLoggerConfig)
 				// only assign if logger successfully created
 				if err == nil {
+					newSvcLogger.Audit.SetCatalogReads(logger.Audit.CatalogReads())
 					svcLogger = newSvcLogger.With("namespace", ns)
 				}
 			}

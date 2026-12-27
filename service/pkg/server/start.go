@@ -21,6 +21,7 @@ import (
 	"github.com/opentdf/platform/service/internal/server"
 	"github.com/opentdf/platform/service/kas"
 	"github.com/opentdf/platform/service/logger"
+	"github.com/opentdf/platform/service/logger/audit"
 	"github.com/opentdf/platform/service/pkg/cache"
 	"github.com/opentdf/platform/service/pkg/config"
 	"github.com/opentdf/platform/service/pkg/serviceregistry"
@@ -113,6 +114,15 @@ func Start(f ...StartOptions) error {
 	if err != nil {
 		return fmt.Errorf("could not start logger: %w", err)
 	}
+
+	catalogReads, err := audit.NewCatalogReads(cfg.Logger.CatalogReads, logger.Logger)
+	if err != nil {
+		return fmt.Errorf("invalid logger configuration: %w", err)
+	}
+	logger.Audit.SetCatalogReads(catalogReads)
+	// Deferred before the servers' own stop, so it runs after it and writes
+	// the last counts.
+	defer catalogReads.Start()()
 
 	// Set default for places we can't pass the logger
 	slog.SetDefault(logger.Logger)

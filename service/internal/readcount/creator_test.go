@@ -6,15 +6,16 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestCreatorContent(t *testing.T) {
+func TestAudience(t *testing.T) {
 	for _, v := range []string{
 		"https://arkavo.net/attr/official/value/x",
 		"https://arkavo.net/attr/purchase/value/x",
+		"https://arkavo.net/attr/creator/value/x",
 		"https://patreon.arkavo.com/attr/campaign/value/1",
 		"https://patreon.arkavo.com/attr/campaign-tier/value/1_gold",
 		"HTTPS://arkavo.net/ATTR/official/value/X",
 	} {
-		assert.True(t, CreatorContent(v), v)
+		assert.True(t, Audience(v), v)
 	}
 	for _, v := range []string{
 		"",
@@ -27,8 +28,14 @@ func TestCreatorContent(t *testing.T) {
 		"https://patreon.arkavo.com/attr/arkavo-creator/value/publish",
 		"https://example.com/?u=https://arkavo.net/attr/official/value/x",
 	} {
-		assert.False(t, CreatorContent(v), v)
+		assert.False(t, Audience(v), v)
 	}
+}
+
+func TestCategory(t *testing.T) {
+	assert.True(t, Category("https://arkavo.net/attr/content-category/value/none"))
+	assert.False(t, Category("https://arkavo.net/attr/content-category"))
+	assert.False(t, Category("https://arkavo.net/attr/official/value/x"))
 }
 
 func TestCreatorIsTheSameWhateverTheOrder(t *testing.T) {
