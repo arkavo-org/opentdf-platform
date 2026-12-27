@@ -39,6 +39,7 @@ func TestCatalogReadsConfigMistakesAreErrors(t *testing.T) {
 		"no clients":             {Count: true},
 		"empty client":           {Count: true, Clients: []string{""}},
 		"refusals without count": {LogRefusals: true, Clients: []string{"client:catalog-node"}},
+		"clients without count":  {Clients: []string{"client:catalog-node"}},
 		"empty omit client":      {OmitEntitlementsFor: []string{""}},
 	} {
 		t.Run(name, func(t *testing.T) {

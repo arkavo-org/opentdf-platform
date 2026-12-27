@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -148,6 +149,8 @@ type countingKAS struct {
 	buf    *bytes.Buffer
 	authz  *answeringAuthz
 	counts *audit.CatalogReads
+	// sub and account are who the bearer token names.
+	sub, account string
 }
 
 // newCountingKAS is a key service with an ML-KEM key and catalog reads set as
@@ -171,7 +174,7 @@ func countingWith(t *testing.T, p *Provider, cfg audit.CatalogReadsConfig) *coun
 	p.Logger.Audit.SetCatalogReads(counts)
 	authz := &answeringAuthz{permit: permitAll}
 	p.SDK = &otdf.SDK{AuthorizationV2: authz}
-	return &countingKAS{Provider: p, buf: buf, authz: authz, counts: counts}
+	return &countingKAS{Provider: p, buf: buf, authz: authz, counts: counts, sub: viewer}
 }
 
 // request asks for one key, wrapped with ML-KEM, of a policy.
@@ -195,21 +198,30 @@ func counted() audit.CatalogReadsConfig {
 // wrote, then the counts.
 func (k *countingKAS) rewrap(t *testing.T, reqs ...*kaspb.UnsignedRewrapRequest_WithPolicyRequest) (string, []map[string]any) {
 	t.Helper()
+	return k.rewrapSRT(t, signedRequest(t, reqs...))
+}
+
+func signedRequest(t *testing.T, reqs ...*kaspb.UnsignedRewrapRequest_WithPolicyRequest) string {
+	t.Helper()
 	body, err := protojson.Marshal(&kaspb.UnsignedRewrapRequest{ClientPublicKey: rsaPublic, Requests: reqs})
 	require.NoError(t, err)
 	tok := jwt.New()
 	require.NoError(t, tok.Set("requestBody", string(body)))
 	srt, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256, entityPrivateKey(t)))
 	require.NoError(t, err)
-	return k.rewrapSRT(t, string(srt))
+	return string(srt)
 }
 
-func (k *countingKAS) rewrapSRT(t *testing.T, srt string) (string, []map[string]any) {
+// send runs the handler and returns the lines it wrote.
+func (k *countingKAS) send(t *testing.T, srt string) string {
 	t.Helper()
 	k.buf.Reset()
 	bearer := jwt.New()
-	require.NoError(t, bearer.Set(jwt.SubjectKey, viewer))
-	ctx := audit.ContextWithActorID(t.Context(), viewer)
+	require.NoError(t, bearer.Set(jwt.SubjectKey, k.sub))
+	if k.account != "" {
+		require.NoError(t, bearer.Set("arkavo_account_id", k.account))
+	}
+	ctx := audit.ContextWithActorID(t.Context(), k.sub)
 	ctx = ctxAuth.ContextWithAuthNInfo(ctx, nil, bearer, "raw-bearer")
 	next := func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
 		_, err := k.Rewrap(ctx, connect.NewRequest(&kaspb.RewrapRequest{SignedRequestToken: srt}))
@@ -219,7 +231,12 @@ func (k *countingKAS) rewrapSRT(t *testing.T, srt string) (string, []map[string]
 		defer func() { _ = recover() }()
 		_, _ = audit.ContextServerInterceptor(k.Logger.Logger)(next)(ctx, connect.NewRequest(&kaspb.RewrapRequest{}))
 	}()
-	lines := k.buf.String()
+	return k.buf.String()
+}
+
+func (k *countingKAS) rewrapSRT(t *testing.T, srt string) (string, []map[string]any) {
+	t.Helper()
+	lines := k.send(t, srt)
 	k.buf.Reset()
 	k.counts.Flush()
 	var counts []map[string]any
@@ -296,13 +313,13 @@ func TestACatalogOpeningIsCountedNotLogged(t *testing.T) {
 	}
 }
 
-func TestABrokenCatalogRequestNamesNoOne(t *testing.T) {
+func TestABrokenCatalogRequestNamesTheCallerOnly(t *testing.T) {
 	id := uuid.New()
 	k := newCountingKAS(t, counted())
 	req := k.request(t, catalogPolicyBody(id, creatorValue), "p-"+id.String(), "kao")
 	req.GetKeyAccessObjects()[0].GetKeyAccessObject().WrappedKey = []byte("broken")
 	lines, counts := k.rewrap(t, req)
-	assertNames(t, lines, false, id)
+	assertCallerOnly(t, lines, id)
 	require.Len(t, counts, 1)
 	assert.Equal(t, "error", counts[0]["result"])
 
@@ -350,16 +367,186 @@ func TestAnOlderKeyLogsTheRequest(t *testing.T) {
 	assert.Empty(t, counts)
 }
 
-// A taken-down policy is a recording, whatever its policy looks like.
-func TestATakenDownPolicyIsLogged(t *testing.T) {
+// A taken-down envelope or entry is a refused read like any other.
+func TestATakenDownCatalogIsCountedAsRefused(t *testing.T) {
+	down, other, third := uuid.New(), uuid.New(), uuid.New()
+	entry := []string{campaignOne, tierOne, categoryNone}
+	for name, tc := range map[string]struct {
+		ids    []uuid.UUID
+		values []string
+		want   map[string]string
+	}{
+		"envelope":                 {[]uuid.UUID{down}, []string{creatorValue}, map[string]string{"refused": "taken down"}},
+		"envelope with a category": {[]uuid.UUID{down}, []string{creatorValue, categoryNone}, map[string]string{"refused": "taken down"}},
+		"one entry":                {[]uuid.UUID{down}, entry, map[string]string{"refused": "taken down"}},
+		"among others":             {[]uuid.UUID{other, down, third}, entry, map[string]string{"refused": "taken down", "allowed": ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newCountingKAS(t, counted())
+			withLoadedTakedowns(t, k.Provider, down.String())
+			var reqs []*kaspb.UnsignedRewrapRequest_WithPolicyRequest
+			for _, id := range tc.ids {
+				reqs = append(reqs, k.request(t, catalogPolicyBody(id, tc.values...), "p-"+id.String(), "kao-"+id.String()))
+			}
+			lines, counts := k.rewrap(t, reqs...)
+			assertNames(t, lines, false, tc.ids...)
+			assert.NotContains(t, lines, "AUDIT")
+			got := map[string]string{}
+			for _, c := range counts {
+				reason, _ := c["reason"].(string)
+				result, _ := c["result"].(string)
+				got[result] = reason
+				assert.InDelta(t, 1, c["count"], 0)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestATakenDownCatalogNamesItsCreatorFromTheFloor(t *testing.T) {
 	down := uuid.New()
 	k := newCountingKAS(t, counted())
+	withLoadedTakedowns(t, k.Provider, down.String())
+	srt := signedRequest(t, k.request(t, catalogPolicyBody(down, creatorValue), "p", "kao"))
+	for n := range 5 {
+		k.sub = fmt.Sprintf("viewer-%d", n)
+		assert.NotContains(t, k.send(t, srt), k.sub)
+	}
+	k.buf.Reset()
+	k.counts.Flush()
+	assert.Contains(t, k.buf.String(), `"count":5,"reason":"taken down","creator":"`+creatorValue)
+}
+
+func TestATakenDownRecordingIsLogged(t *testing.T) {
+	down := uuid.New()
+	k := newCountingKAS(t, counted())
+	withLoadedTakedowns(t, k.Provider, down.String())
+	body := policyJSONBody(`{"uuid":"` + down.String() + `","arkavo:media":{},"body":{"dataAttributes":[{"attribute":"` + creatorValue + `"}],"dissem":[]}}`)
+	lines, counts := k.rewrap(t, k.request(t, body, "p", "kao"))
+	assertNames(t, lines, true, down)
+	assert.Contains(t, lines, errWordContentRemoved)
+	assert.Contains(t, lines, down.String())
+	assert.Contains(t, lines, "AUDIT")
+	assert.Empty(t, counts)
+}
+
+func TestATakenDownCatalogIsLoggedWhenRefusalsAre(t *testing.T) {
+	down := uuid.New()
+	cfg := counted()
+	cfg.LogRefusals = true
+	k := newCountingKAS(t, cfg)
 	withLoadedTakedowns(t, k.Provider, down.String())
 	lines, counts := k.rewrap(t, k.request(t, catalogPolicyBody(down, creatorValue), "p", "kao"))
 	assertNames(t, lines, true, down)
 	assert.Contains(t, lines, errWordContentRemoved)
 	assert.Contains(t, lines, down.String())
+	require.Len(t, counts, 1)
+	assert.Equal(t, "refused", counts[0]["result"])
+}
+
+func TestALargeBatchOfEntriesIsOneRead(t *testing.T) {
+	k := newCountingKAS(t, counted())
+	k.MaxMLKEMKAOsPerRequest = 1000
+	ids := make([]uuid.UUID, 1000)
+	reqs := make([]*kaspb.UnsignedRewrapRequest_WithPolicyRequest, len(ids))
+	for i := range ids {
+		ids[i] = uuid.New()
+		reqs[i] = k.request(t, catalogPolicyBody(ids[i], campaignOne, tierOne, categoryNone), "p-"+ids[i].String(), "kao")
+	}
+	lines, counts := k.rewrap(t, reqs...)
+	assertNames(t, lines, false, ids[0], ids[999])
+	assert.NotContains(t, lines, "AUDIT")
+	require.Len(t, counts, 1)
+	assert.Equal(t, "allowed", counts[0]["result"])
+	assert.InDelta(t, 1, counts[0]["count"], 0)
+}
+
+// assertCallerOnly checks that lines has one record that names the viewer, and
+// nothing that says what was asked for.
+func assertCallerOnly(t *testing.T, lines string, policies ...uuid.UUID) {
+	t.Helper()
+	assert.Equal(t, 1, strings.Count(lines, viewer))
+	assert.Equal(t, 1, strings.Count(lines, "AUDIT"))
+	assert.Contains(t, lines, `"msg":"catalog key request failed"`)
+	names := []string{"c0c0c0c0", "1234567", "p-", "kao-", "mlkem1"}
+	for _, id := range policies {
+		names = append(names, id.String())
+	}
+	for _, n := range names {
+		assert.NotContains(t, lines, n)
+	}
+}
+
+func TestAFailedCatalogRequestKeepsTheCaller(t *testing.T) {
+	id, other := uuid.New(), uuid.New()
+	for name, tc := range map[string]struct {
+		set    func(k *countingKAS, req *kaspb.UnsignedRewrapRequest_WithPolicyRequest) []*kaspb.UnsignedRewrapRequest_WithPolicyRequest
+		reason string
+	}{
+		"another policy's binding": {func(_ *countingKAS, req *kaspb.UnsignedRewrapRequest_WithPolicyRequest) []*kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+			req.Policy.Body = string(catalogPolicyBody(other, creatorValue))
+			return []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{req}
+		}, "invalid request"},
+		"a policy id used twice": {func(_ *countingKAS, req *kaspb.UnsignedRewrapRequest_WithPolicyRequest) []*kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+			return []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{req, req}
+		}, "invalid request"},
+		"too many keys": {func(k *countingKAS, req *kaspb.UnsignedRewrapRequest_WithPolicyRequest) []*kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+			k.MaxMLKEMKAOsPerRequest = 1
+			return []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{req, req}
+		}, "invalid request"},
+		"refused by a check": {func(k *countingKAS, req *kaspb.UnsignedRewrapRequest_WithPolicyRequest) []*kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+			k.RewrapChecks = []RewrapCheck{RewrapCheckFunc{CheckName: "volume", Func: func(context.Context, *RewrapCheckRequest) error {
+				return RefuseRewrap("too much of " + creatorValue)
+			}}}
+			return []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{req}
+		}, "refused by a check"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newCountingKAS(t, counted())
+			reqs := tc.set(k, k.request(t, catalogPolicyBody(id, creatorValue), "p-"+id.String(), "kao-1"))
+			lines, counts := k.rewrap(t, reqs...)
+			assertCallerOnly(t, lines, id, other)
+			assert.Contains(t, lines, `"reason":"`+tc.reason+`"`)
+			require.Len(t, counts, 1)
+			assert.Equal(t, "error", counts[0]["result"])
+			assert.NotContains(t, counts[0], "creator")
+		})
+	}
+}
+
+func TestAnOverLongAttributeLogsTheRequest(t *testing.T) {
+	id := uuid.New()
+	k := newCountingKAS(t, counted())
+	lines, counts := k.rewrap(t, k.request(t, catalogPolicyBody(id, creatorValue+strings.Repeat("0", 256)), "p", "kao"))
+	assertNames(t, lines, true, id)
+	assert.Contains(t, lines, id.String())
+	assert.Contains(t, lines, "AUDIT")
 	assert.Empty(t, counts)
+}
+
+func TestTheFloorCountsAccountsNotSubjects(t *testing.T) {
+	id := uuid.New()
+	for name, tc := range map[string]struct {
+		account func(int) string
+		named   bool
+	}{
+		"one account":  {func(int) string { return "account" }, false},
+		"six accounts": {func(n int) string { return fmt.Sprintf("account-%d", n) }, true},
+		"no account":   {func(int) string { return "" }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newCountingKAS(t, counted())
+			srt := signedRequest(t, k.request(t, catalogPolicyBody(id, creatorValue), "p", "kao"))
+			for n := range 6 {
+				k.sub, k.account = fmt.Sprintf("sub-%d", n), tc.account(n)
+				k.send(t, srt)
+			}
+			k.buf.Reset()
+			k.counts.Flush()
+			assert.Equal(t, tc.named, strings.Contains(k.buf.String(), creatorValue))
+			assert.Contains(t, k.buf.String(), `"count":6`)
+		})
+	}
 }
 
 func TestRefusedOpeningsAreLoggedOnlyWhenAsked(t *testing.T) {

@@ -43,9 +43,16 @@ func Creator(values []string) string {
 	return creator
 }
 
+// maxValueLen is the longest value FQN taken for an audience or a category. It
+// bounds what one read can add to the counter.
+const maxValueLen = 256
+
 // definitionOf is the definition a value FQN belongs to, "" when fqn is not
-// one.
+// one or is longer than maxValueLen.
 func definitionOf(fqn string) string {
+	if len(fqn) > maxValueLen {
+		return ""
+	}
 	definition, value, ok := strings.Cut(strings.ToLower(fqn), "/value/")
 	if !ok || value == "" || strings.ContainsAny(value, "/?#") {
 		return ""

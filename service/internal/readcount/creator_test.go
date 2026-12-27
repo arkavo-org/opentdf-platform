@@ -1,6 +1,7 @@
 package readcount
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -47,4 +48,13 @@ func TestCreatorIsTheSameWhateverTheOrder(t *testing.T) {
 	assert.Equal(t, campaign, Creator([]string{tier, campaign}))
 	assert.Empty(t, Creator([]string{"https://arkavo.net/attr/content-category/value/none"}))
 	assert.Empty(t, Creator(nil))
+}
+
+func TestAnOverLongValueIsNoAudience(t *testing.T) {
+	const official = "https://arkavo.net/attr/official/value/"
+	longest := official + strings.Repeat("x", maxValueLen-len(official))
+	assert.True(t, Audience(longest))
+	assert.False(t, Audience(longest+"x"))
+	assert.Empty(t, Creator([]string{longest + "x"}))
+	assert.False(t, Category("https://arkavo.net/attr/content-category/value/"+strings.Repeat("x", maxValueLen)))
 }

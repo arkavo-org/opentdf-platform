@@ -28,6 +28,7 @@ type CatalogReadsConfig struct {
 
 var (
 	errNoCatalogClients = errors.New("logger.catalog_reads: count needs clients")
+	errClientsNoCount   = errors.New("logger.catalog_reads: clients without count")
 	errNothingToRefuse  = errors.New("logger.catalog_reads: log_refusals needs count")
 	errEmptyClient      = errors.New("logger.catalog_reads: empty client name")
 )
@@ -48,6 +49,8 @@ func NewCatalogReads(cfg CatalogReadsConfig, logger *slog.Logger) (*CatalogReads
 		return nil, errNoCatalogClients
 	case cfg.LogRefusals && !cfg.Count:
 		return nil, errNothingToRefuse
+	case len(cfg.Clients) > 0 && !cfg.Count:
+		return nil, errClientsNoCount
 	case slices.Contains(cfg.Clients, "") || slices.Contains(cfg.OmitEntitlementsFor, ""):
 		return nil, errEmptyClient
 	}
@@ -65,6 +68,14 @@ func (r *CatalogReads) Start() func() {
 		return func() {}
 	}
 	return r.counter.Start()
+}
+
+// Config is the settings in use.
+func (r *CatalogReads) Config() CatalogReadsConfig {
+	if r == nil {
+		return CatalogReadsConfig{}
+	}
+	return r.cfg
 }
 
 // Counts reports whether catalog reads are counted instead of logged.
@@ -139,6 +150,23 @@ func setMode(ctx context.Context, mode ReadMode, keepRefusals bool) {
 	}
 }
 
+// KeepsRefusals reports whether ctx's request is a counted read whose refusals
+// are still written in full.
+func KeepsRefusals(ctx context.Context) bool {
+	tx := transactionOf(ctx)
+	return tx != nil && ReadMode(tx.mode.Load()) == ReadCounted && tx.keepRefusals.Load()
+}
+
+// CatalogKeyRequestFailed writes who sent a counted request that failed for a
+// reason of its own, not what it asked for. reason is a fixed word.
+func (a *Logger) CatalogKeyRequestFailed(ctx context.Context, reason string) {
+	a.logger.LogAttrs(
+		ctx, LevelAudit, "catalog key request failed",
+		slog.String("account", GetAuditDataFromContext(ctx).ActorID),
+		slog.String("reason", reason),
+	)
+}
+
 func transactionOf(ctx context.Context) *auditTransaction {
 	tx, _ := ctx.Value(contextKey{}).(*auditTransaction)
 	return tx
@@ -156,13 +184,23 @@ func (tx *auditTransaction) writes(event *EventObject) bool {
 // counted read. The public server never reads it.
 const countedReadHeader = "X-Counted-Read"
 
+// The header's values: whether refusals are still written.
+const (
+	countedReadOnly         = "1"
+	countedReadKeepRefusals = "refusals"
+)
+
 // CountedReadClientInterceptor passes the mark of a counted read on to the
 // in-process server.
 func CountedReadClientInterceptor() connect.UnaryInterceptorFunc {
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			if req.Spec().IsClient && ReadModeOf(ctx) == ReadCounted {
-				req.Header().Set(countedReadHeader, "1")
+				value := countedReadOnly
+				if KeepsRefusals(ctx) {
+					value = countedReadKeepRefusals
+				}
+				req.Header().Set(countedReadHeader, value)
 			}
 			return next(ctx, req)
 		}
@@ -175,8 +213,8 @@ func CountedReadClientInterceptor() connect.UnaryInterceptorFunc {
 func CountedReadServerInterceptor() connect.UnaryInterceptorFunc {
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if req.Header().Get(countedReadHeader) != "" {
-				MarkCounted(ctx, false)
+			if mark := req.Header().Get(countedReadHeader); mark != "" {
+				MarkCounted(ctx, mark == countedReadKeepRefusals)
 			}
 			return next(ctx, req)
 		}

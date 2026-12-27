@@ -14,11 +14,12 @@ import (
 // catalogRead is one person's opening of catalogs, to be counted once per
 // creator and result. nil when the request is logged instead.
 type catalogRead struct {
-	reads   *audit.CatalogReads
+	log *audit.Logger
+	// account only tells readers apart.
 	account string
 	// creators is the creator of each policy, by the request's policy ID.
-	creators map[string]string
-	ended    bool
+	creators        map[string]string
+	ended, reported bool
 }
 
 // beginCatalogRead decides whether a request is counted or logged. It is
@@ -45,7 +46,26 @@ func (p *Provider) beginCatalogRead(ctx context.Context, requests []*kaspb.Unsig
 		return nil
 	}
 	audit.MarkCounted(ctx, reads.LogsRefusals())
-	return &catalogRead{reads: reads, account: account, creators: creators}
+	return &catalogRead{log: p.Logger.Audit, account: account, creators: creators}
+}
+
+// Why a counted request failed, as the log says it.
+const (
+	failedInvalid = "invalid request"
+	failedCheck   = "refused by a check"
+)
+
+// reasonTakenDown is a count's reason for content that was taken down.
+const reasonTakenDown = "taken down"
+
+// failed writes who sent a request that failed for a reason of its own. The
+// policies in it are unchecked, so nothing about them is written.
+func (r *catalogRead) failed(ctx context.Context, reason string) {
+	if r == nil || r.reported {
+		return
+	}
+	r.reported = true
+	r.log.CatalogKeyRequestFailed(ctx, reason)
 }
 
 // end counts the request by its results. Only the first call counts, so a
@@ -55,37 +75,50 @@ func (r *catalogRead) end(ctx context.Context, results policyKAOResults) {
 		return
 	}
 	r.ended = true
-	// A release check may have found that it is no catalog read.
-	if audit.ReadModeOf(ctx) != audit.ReadCounted {
-		return
-	}
-	type outcome struct{ creator, result string }
-	seen := map[outcome]bool{}
+	seen := map[readcount.Read]bool{}
 	for policyID, creator := range r.creators {
-		o := outcome{creator: creator, result: readResult(results[policyID])}
-		if seen[o] {
-			continue
+		if results != nil && isInvalid(results[policyID]) {
+			r.failed(ctx, failedInvalid)
 		}
-		seen[o] = true
-		r.reads.Record(readcount.Read{
-			Kind: readcount.KindKey, Result: o.result, Creator: o.creator, Account: r.account,
-		})
+		read := readcount.Read{Kind: readcount.KindKey, Creator: creator, Account: r.account}
+		read.Result, read.Reason = readResult(results[policyID])
+		if read.Result == readcount.ResultError {
+			// The policy may not be the one its key is bound to.
+			read.Creator = ""
+		}
+		if !seen[read] {
+			seen[read] = true
+			r.log.CatalogReads().Record(read)
+		}
 	}
 }
 
+// isInvalid reports whether the request is at fault for a policy's missing
+// keys: one was refused as invalid, or the policy could not be handled at all.
+func isInvalid(kaos map[string]kaoResult) bool {
+	for _, kao := range kaos {
+		if kao.Error != nil && connect.CodeOf(kao.Error) == connect.CodeInvalidArgument {
+			return true
+		}
+	}
+	return len(kaos) == 0
+}
+
 // readResult sums up a policy's key access objects: allowed when any key was
-// released, else refused when access was.
-func readResult(kaos map[string]kaoResult) string {
-	result := readcount.ResultError
+// released, else refused when access was, and why when that is known.
+func readResult(kaos map[string]kaoResult) (string, string) {
+	result, reason := readcount.ResultError, ""
 	for _, kao := range kaos {
 		switch {
 		case kao.Error == nil && kao.Encapped != nil:
-			return readcount.ResultAllowed
+			return readcount.ResultAllowed, ""
+		case kao.TakenDown:
+			result, reason = readcount.ResultRefused, reasonTakenDown
 		case connect.CodeOf(kao.Error) == connect.CodePermissionDenied:
 			result = readcount.ResultRefused
 		}
 	}
-	return result
+	return result, reason
 }
 
 // keyTypeMLKEM is a key access object's type when its key is wrapped with

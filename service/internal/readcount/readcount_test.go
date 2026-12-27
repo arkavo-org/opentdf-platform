@@ -224,3 +224,44 @@ func TestANilCounterIsOff(t *testing.T) {
 	c.Flush()
 	c.Start()()
 }
+
+func TestAFailedReadNamesNoCreator(t *testing.T) {
+	c, out := newTest()
+	for n := range 2 * Floor {
+		c.Record(Read{Kind: KindKey, Result: ResultError, Creator: fmt.Sprintf("%s-%d", creatorA, n%2), Account: account(n)})
+	}
+	assert.Len(t, c.cells, 1, "failures share one entry")
+	c.Flush()
+	lines := out.lines(t)
+	require.Len(t, lines, 1)
+	assert.NotContains(t, lines[0], "creator")
+	assert.InDelta(t, 2*Floor, lines[0]["count"], 0)
+}
+
+func TestRefusedReadsLeaveRoomForTheOthers(t *testing.T) {
+	c, out := newTest()
+	for i := range maxCells + 10 {
+		c.Record(Read{Kind: KindKey, Result: ResultRefused, Creator: fmt.Sprintf("%s-%d", creatorB, i), Account: account(1)})
+	}
+	for n := range Floor {
+		c.Record(Read{Kind: KindKey, Result: ResultAllowed, Creator: creatorA, Account: account(n)})
+		c.Record(Read{Kind: KindCatalog, Result: ResultRefused, Creator: creatorA, Account: account(n)})
+	}
+	c.Flush()
+	named := 0
+	for _, l := range out.lines(t) {
+		if l["creator"] == creatorA {
+			named++
+		}
+	}
+	assert.Equal(t, 2, named)
+}
+
+func TestWhatAReadAddsIsBounded(t *testing.T) {
+	c, _ := newTest()
+	long := strings.Repeat("a", 1<<20)
+	c.Record(Read{Kind: KindKey, Result: ResultAllowed, Creator: long, Account: long})
+	for key := range c.cells {
+		assert.LessOrEqual(t, len(key.creator), maxValueLen)
+	}
+}

@@ -1,6 +1,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -70,7 +71,10 @@ type RequestBody struct {
 type entityInfo struct {
 	EntityID string `json:"sub"`
 	ClientID string `json:"clientId"`
-	Token    string `json:"-"`
+	// AccountID is the token's verified account, "" when it names none. One
+	// account may have several subjects.
+	AccountID string `json:"-"`
+	Token     string `json:"-"`
 }
 
 type kaoResult struct {
@@ -78,6 +82,8 @@ type kaoResult struct {
 	DEK      ocrypto.ProtectedKey
 	Encapped []byte
 	Error    error
+	// TakenDown says that Error is a takedown's.
+	TakenDown bool
 
 	// Optional: Present for EC wrapped responses
 	EphemeralPublicKey  []byte
@@ -603,6 +609,9 @@ func hasReservedPolicyMember(raw []byte) (bool, error) {
 	return false, nil
 }
 
+// accountIDClaim holds a token's account.
+const accountIDClaim = "arkavo_account_id"
+
 func getEntityInfo(ctx context.Context, logger *logger.Logger) (*entityInfo, error) {
 	info := new(entityInfo)
 
@@ -620,6 +629,10 @@ func getEntityInfo(ctx context.Context, logger *logger.Logger) (*entityInfo, err
 		}
 	} else {
 		logger.WarnContext(ctx, "missing sub")
+	}
+
+	if account, ok := token.Get(accountIDClaim); ok {
+		info.AccountID, _ = account.(string)
 	}
 
 	info.Token = ctxAuth.GetRawAccessTokenFromContext(ctx, logger)
@@ -702,7 +715,7 @@ func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.Rewrap
 		return nil, err
 	}
 
-	catalog := p.beginCatalogRead(ctx, body.GetRequests(), entityInfo.EntityID)
+	catalog := p.beginCatalogRead(ctx, body.GetRequests(), strings.ToLower(cmp.Or(entityInfo.AccountID, entityInfo.EntityID)))
 	defer catalog.end(ctx, nil)
 
 	resp := &kaspb.RewrapResponse{}
@@ -721,6 +734,7 @@ func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.Rewrap
 	if len(p.RewrapChecks) > 0 {
 		checkReq := newRewrapCheckRequest(entityInfo, body.GetClientPublicKey(), tdf3Reqs, req.Peer().Addr, req.Header())
 		if err := p.runRewrapChecks(ctx, checkReq); err != nil {
+			catalog.failed(ctx, failedCheck)
 			return nil, err
 		}
 	}
@@ -728,11 +742,13 @@ func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.Rewrap
 	var results policyKAOResults
 	additionalRewrapContext, err := getAdditionalRewrapContext(req.Header())
 	if err != nil {
+		catalog.failed(ctx, failedInvalid)
 		p.Logger.WarnContext(ctx, "failed to get additional rewrap context", slog.Any("error", err))
 		return nil, err400("failed to get additional rewrap context")
 	}
 	resp.SessionPublicKey, results, err = p.tdf3Rewrap(ctx, tdf3Reqs, body.GetClientPublicKey(), entityInfo, additionalRewrapContext)
 	if err != nil {
+		catalog.failed(ctx, failedInvalid)
 		p.Logger.WarnContext(ctx, "status 400, tdf3 rewrap failure", slog.Any("error", err))
 		return nil, err
 	}
@@ -1007,10 +1023,6 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 		// The policy is now the one this KAO is bound to: apply the release
 		// checks to it before the access decision.
 		if reason, err := p.checkReleasable(policy, policyBinding); err != nil {
-			if reason == errWordContentRemoved {
-				// Only recordings are taken down: log the request in full.
-				audit.MarkLogged(ctx)
-			}
 			p.Logger.WarnContext(
 				ctx, "rewrap refused for policy",
 				slog.String("kao_id", kao.GetKeyAccessObjectId()),
@@ -1026,7 +1038,11 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 				Reason:            reason,
 				KeyAccessObjectID: kao.GetKeyAccessObjectId(),
 			})
-			failedKAORewrap(results, kao, err)
+			results[kao.GetKeyAccessObjectId()] = kaoResult{
+				ID:        kao.GetKeyAccessObjectId(),
+				Error:     err,
+				TakenDown: reason == errWordContentRemoved,
+			}
 			continue
 		}
 

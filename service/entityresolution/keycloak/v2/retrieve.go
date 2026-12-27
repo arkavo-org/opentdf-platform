@@ -84,7 +84,7 @@ func retrieveWithKey[T any](ctx context.Context, cacheKey string, svcCache *cach
 			if retrieved, ok := cachedData.(T); ok {
 				return retrieved, nil
 			}
-			logger.Error("cache data type assertion failed")
+			logger.ErrorContext(ctx, "cache data type assertion failed")
 		} else if !errors.Is(err, cache.ErrCacheMiss) {
 			var zero T
 			return zero, err
@@ -94,7 +94,7 @@ func retrieveWithKey[T any](ctx context.Context, cacheKey string, svcCache *cach
 	if svcCache != nil && err == nil {
 		cacheErr := svcCache.Set(ctx, cacheKey, retrieved, []string{})
 		if cacheErr != nil {
-			logger.Error("error setting cache", slog.String("error", cacheErr.Error()))
+			logger.ErrorContext(ctx, "error setting cache", slog.String("error", cacheErr.Error()))
 		}
 	}
 	return retrieved, err

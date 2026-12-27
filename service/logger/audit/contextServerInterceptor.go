@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -14,7 +15,8 @@ import (
 // This is required for audit logging.
 func ContextServerInterceptor(logger *slog.Logger) connect.UnaryInterceptorFunc {
 	interceptor := func(next connect.UnaryFunc) connect.UnaryFunc {
-		return connect.UnaryFunc(func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		//nolint:nonamedreturns // the deferred recover sets them
+		return connect.UnaryFunc(func(ctx context.Context, req connect.AnyRequest) (resp connect.AnyResponse, respErr error) {
 			// Get metadata from the context
 			headers := req.Header()
 
@@ -59,7 +61,15 @@ func ContextServerInterceptor(logger *slog.Logger) connect.UnaryInterceptorFunc 
 					} else {
 						tx.logClose(ctx, logger, false, nil)
 					}
-					panic(r)
+					//nolint:errorlint // net/http compares it the same way
+					if ReadModeOf(ctx) == ReadLogged || r == http.ErrAbortHandler {
+						panic(r)
+					}
+					// net/http would write the panic's value, which may name
+					// the catalog, and the caller's address.
+					logger.ErrorContext(ctx, "panic while handling a catalog read")
+					resp, respErr = nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+					return
 				}
 				tx.logClose(ctx, logger, true, nil)
 			}()

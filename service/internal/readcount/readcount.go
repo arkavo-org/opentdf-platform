@@ -6,9 +6,11 @@ package readcount
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -27,9 +29,12 @@ const (
 	// names a creator.
 	Floor = 5
 
-	// maxCells bounds the memory of one hour. Reads past it are counted
-	// without a creator.
+	// maxCells bounds the memory of one hour, together with maxValueLen and
+	// Floor. Each kind and result that names creators has an equal share, so
+	// that one can't use up another's. Reads past it are counted without a
+	// creator.
 	maxCells = 10_000
+	maxShare = maxCells / 4
 
 	message = "catalog reads"
 )
@@ -40,7 +45,8 @@ type Read struct {
 	Result string
 	// Reason is a fixed word, never text from a request.
 	Reason string
-	// Creator is the attribute value that names whose content was read.
+	// Creator is the attribute value that names whose content was read. It is
+	// ignored for an error: what a failed request names is unchecked.
 	Creator string
 	// Account only tells accounts apart within the hour. It is never written.
 	Account string
@@ -52,9 +58,14 @@ type cell struct {
 
 type tally struct {
 	count int
-	// accounts holds at most Floor accounts: more are not needed to know
-	// that the floor is reached.
-	accounts map[string]struct{}
+	// accounts holds the hashes of at most Floor accounts: more are not
+	// needed to know that the floor is reached.
+	accounts map[[sha256.Size]byte]struct{}
+}
+
+// share is the part of maxCells a cell counts against.
+type share struct {
+	kind, result string
 }
 
 // Counter adds reads up and writes the sums when the clock hour ends, the same
@@ -65,11 +76,13 @@ type Counter struct {
 
 	mu    sync.Mutex
 	cells map[cell]*tally
+	// named is how many cells with a creator each share has.
+	named map[share]int
 }
 
 // New returns a counter that writes to logger at level.
 func New(logger *slog.Logger, level slog.Level) *Counter {
-	return &Counter{logger: logger, level: level, cells: map[cell]*tally{}}
+	return &Counter{logger: logger, level: level, cells: map[cell]*tally{}, named: map[share]int{}}
 }
 
 // On reports whether reads are counted rather than logged.
@@ -81,20 +94,29 @@ func (c *Counter) Record(r Read) {
 		return
 	}
 	key := cell{kind: r.Kind, result: r.Result, reason: r.Reason, creator: r.Creator}
+	if r.Result == ResultError || len(r.Creator) > maxValueLen {
+		key.creator = ""
+	}
+	part := share{kind: r.Kind, result: r.Result}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t := c.cells[key]
-	if t == nil && key.creator != "" && len(c.cells) >= maxCells {
+	if t == nil && key.creator != "" && c.named[part] >= maxShare {
 		key.creator = ""
 		t = c.cells[key]
 	}
 	if t == nil {
-		t = &tally{accounts: map[string]struct{}{}}
+		t = &tally{accounts: map[[sha256.Size]byte]struct{}{}}
+		if key.creator != "" {
+			// A copy, so that no request's text is kept with it.
+			key.creator = strings.Clone(key.creator)
+			c.named[part]++
+		}
 		c.cells[key] = t
 	}
 	t.count++
 	if r.Account != "" && len(t.accounts) < Floor {
-		t.accounts[r.Account] = struct{}{}
+		t.accounts[sha256.Sum256([]byte(r.Account))] = struct{}{}
 	}
 }
 
@@ -105,7 +127,7 @@ func (c *Counter) Flush() {
 	}
 	c.mu.Lock()
 	cells := c.cells
-	c.cells = map[cell]*tally{}
+	c.cells, c.named = map[cell]*tally{}, map[share]int{}
 	c.mu.Unlock()
 
 	sums := map[cell]int{}

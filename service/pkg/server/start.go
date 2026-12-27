@@ -110,19 +110,13 @@ func Start(f ...StartOptions) error {
 	}
 
 	slog.Debug("configuring logger")
-	logger, err := logger.NewLogger(cfg.Logger)
+	logger, stopCounting, err := newPlatformLogger(cfg)
 	if err != nil {
-		return fmt.Errorf("could not start logger: %w", err)
+		return err
 	}
-
-	catalogReads, err := audit.NewCatalogReads(cfg.Logger.CatalogReads, logger.Logger)
-	if err != nil {
-		return fmt.Errorf("invalid logger configuration: %w", err)
-	}
-	logger.Audit.SetCatalogReads(catalogReads)
 	// Deferred before the servers' own stop, so it runs after it and writes
 	// the last counts.
-	defer catalogReads.Start()()
+	defer stopCounting()
 
 	// Set default for places we can't pass the logger
 	slog.SetDefault(logger.Logger)
@@ -348,6 +342,52 @@ func waitForShutdownSignal() {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	<-sigs
+}
+
+// errCatalogReadsMode refuses catalog read counting in a process that calls
+// another for part of a read, or serves one: the other's log would name it.
+var errCatalogReadsMode = errors.New("logger.catalog_reads: count needs core, entityresolution and kas in one process")
+
+// newPlatformLogger returns the process's logger with the catalog read settings
+// applied and their counter running, and what stops the counter and writes the
+// last counts.
+func newPlatformLogger(cfg *config.Config) (*logger.Logger, func(), error) {
+	log, err := logger.NewLogger(cfg.Logger)
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not start logger: %w", err)
+	}
+	reads, err := audit.NewCatalogReads(cfg.Logger.CatalogReads, log.Logger)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid logger configuration: %w", err)
+	}
+	if reads.Counts() && !runsEveryReadService(cfg.Mode) {
+		return nil, nil, errCatalogReadsMode
+	}
+	log.Audit.SetCatalogReads(reads)
+	// Also when off: a misspelled setting shows here.
+	settings := reads.Config()
+	log.Info(
+		"catalog read logging",
+		slog.Bool("count", settings.Count),
+		slog.Any("clients", settings.Clients),
+		slog.Bool("log_refusals", settings.LogRefusals),
+		slog.Any("omit_entitlements_for", settings.OmitEntitlementsFor),
+	)
+	return log, reads.Start(), nil
+}
+
+// runsEveryReadService reports whether mode runs every service that takes part
+// in a catalog read.
+func runsEveryReadService(mode []string) bool {
+	if slices.Contains(mode, serviceregistry.ModeALL.String()) {
+		return true
+	}
+	for _, m := range []serviceregistry.ModeName{serviceregistry.ModeCore, serviceregistry.ModeERS, serviceregistry.ModeKAS} {
+		if !slices.Contains(mode, m.String()) {
+			return false
+		}
+	}
+	return true
 }
 
 func modeRequiresSdkConfig(cfg *config.Config) bool {

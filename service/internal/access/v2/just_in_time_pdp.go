@@ -1,6 +1,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -639,7 +640,8 @@ func (p *JustInTimePDP) auditDecision(
 func countReads(reads *audit.CatalogReads, actor auditedActor, resources []*authzV2.Resource, decisions []ResourceDecision) {
 	account := ""
 	if actor.verified {
-		account = actor.id
+		// One account may have several subjects.
+		account = strings.ToLower(cmp.Or(actor.subject.AccountID, actor.subject.Sub))
 	}
 	for i, decision := range decisions {
 		read := readcount.Read{Kind: readcount.KindCatalog, Result: readcount.ResultAllowed, Account: account}
