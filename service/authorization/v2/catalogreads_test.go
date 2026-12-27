@@ -124,7 +124,9 @@ func (a *countingAuthz) ask(t *testing.T, caller string, do func(ctx context.Con
 	a.buf.Reset()
 	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(ctxAuth.ClientIDKey, caller))
 	ctx = audit.ContextWithActorID(ctx, caller)
-	next := func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) { return nil, do(ctx) }
+	next := func(ctx context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+		return connect.NewResponse(&authzV2.GetDecisionResponse{}), do(ctx)
+	}
 	func() {
 		defer func() { _ = recover() }()
 		_, _ = audit.ContextServerInterceptor(a.logger.Logger)(next)(ctx, connect.NewRequest(&authzV2.GetDecisionRequest{}))
