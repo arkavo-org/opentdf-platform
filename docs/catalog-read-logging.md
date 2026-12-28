@@ -18,17 +18,26 @@ logger:
     count: true
     clients: ["client:catalog-node"]
     log_refusals: false
-    omit_entitlements_for: ["client:arks-media"]
 ```
 
 | Field | Meaning |
 | --- | --- |
 | `count` | Count catalog reads instead of logging them. Needs `clients`, and the `authorization`, `entityresolution` and `kas` services in one process: `mode: all`, or `core`, `entityresolution` and `kas` together, with none of the three services excluded. Otherwise the platform does not start, because the other process would log the read in full. |
 | `clients` | The catalog servers, exactly as `caller` names them in the decision audit events. A name that doesn't match is not an error: its reads are logged in full. Needs `count`. |
-| `log_refusals` | **Affects privacy.** Writes refused catalog reads in full again, with the account and the catalog. When a request is partly refused, its refusals are written in full; what was permitted is not listed, only counted. The decision line also lists what the person holds. Meant for the length of an investigation. Needs `count`. |
-| `omit_entitlements_for` | Callers whose permitted decisions are logged without the list of what the person holds. The line keeps the account, the resource, the time and the result; a refusal keeps everything. Only the audit line is shortened: `DEBUG` lines still list what the person holds. Works without `count`. |
+| `log_refusals` | **Affects privacy.** Writes refused catalog reads in full again, with the account and the catalog. When a request is partly refused, its refusals are written in full; what was permitted is not listed, only counted. Meant for the length of an investigation. Needs `count`. |
 
-They are read at startup. A change needs a restart.
+They are read at startup. A change needs a restart. `omit_entitlements_for` of
+earlier versions is ignored, and one line at startup says so.
+
+## What a decision line says
+
+Every decision line, permitted or refused, whoever asked, names the account, the
+resource with its attributes, the result and how each rule came out. It does not
+list the caller's entitlements. A refusal names the attribute values that were
+missing.
+
+**Do not run production at `DEBUG` or `TRACE`:** those levels still write
+entitlements to the log.
 
 ## Which requests are counted
 

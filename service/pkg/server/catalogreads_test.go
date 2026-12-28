@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/opentdf/platform/service/internal/readcount"
@@ -50,8 +51,30 @@ func TestStartupAppliesTheCatalogReadSettings(t *testing.T) {
 		})
 		require.ErrorIs(t, err, errStopped)
 	})
-	assert.Contains(t, out, `"msg":"catalog read logging","count":true,"clients":["client:catalog-node"],"log_refusals":false,"omit_entitlements_for":null`)
+	assert.Contains(t, out, `"msg":"catalog read logging","count":true,"clients":["client:catalog-node"],"log_refusals":false}`)
 	assert.Contains(t, out, `"msg":"catalog reads","kind":"key","result":"allowed","count":1`, "a stop writes what was counted")
+}
+
+// A configuration file written for an earlier version still starts.
+func TestStartupIgnoresTheOldEntitlementsSetting(t *testing.T) {
+	const ignored = "omit_entitlements_for is no longer used"
+	for name, value := range map[string]any{"a list": []any{"client:arks-media"}, "empty": []any{""}, "a word": "x", "unset": nil} {
+		t.Run(name, func(t *testing.T) {
+			out := stdoutOf(t, func() {
+				cfg := countingConfig("all")
+				cfg.Logger.CatalogReads.OmitEntitlementsFor = value
+				_, stop, err := newPlatformLogger(cfg)
+				require.NoError(t, err)
+				stop()
+			})
+			lines := 1
+			if value == nil {
+				lines = 0
+			}
+			assert.Equal(t, lines, strings.Count(out, ignored), out)
+			assert.NotContains(t, out, `"level":"WARN"`)
+		})
+	}
 }
 
 func TestStartupSaysThatCatalogReadsAreLogged(t *testing.T) {

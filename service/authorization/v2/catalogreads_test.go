@@ -19,6 +19,7 @@ import (
 	otdf "github.com/opentdf/platform/sdk"
 	"github.com/opentdf/platform/sdk/sdkconnect"
 	"github.com/opentdf/platform/service/internal/chainsubject"
+	"github.com/opentdf/platform/service/internal/denyreason"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/logger/audit"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
@@ -67,9 +68,12 @@ func (e *readerERS) ResolveEntities(ctx context.Context, _ *entityresolutionV2.R
 	if e.err != nil {
 		return nil, e.err
 	}
-	props, err := structpb.NewStruct(map[string]any{chainsubject.PropKey: chainsubject.Subject{
-		ActorID: "composite-subject-" + readerID, Sub: readerID, AccountID: readerID, Issuer: "https://identity.test",
-	}.Props()})
+	props, err := structpb.NewStruct(map[string]any{
+		chainsubject.PropKey: chainsubject.Subject{
+			ActorID: "composite-subject-" + readerID, Sub: readerID, AccountID: readerID, Issuer: "https://identity.test",
+		}.Props(),
+		denyreason.PropKey: denyreason.Notes{Person: true}.Props(),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +231,7 @@ func TestOtherQuestionsStayLogged(t *testing.T) {
 				assert.Contains(t, lines, "AUDIT")
 				assert.Contains(t, lines, readerID)
 				assert.Contains(t, lines, catalogHash)
-				assert.Contains(t, lines, alsoHeld, "with what the person holds")
+				assert.NotContains(t, auditLines(lines), "entitlements")
 				assert.Empty(t, counts)
 			})
 		}
@@ -274,21 +278,30 @@ func TestRefusedCatalogReadsAreLoggedOnlyWhenAsked(t *testing.T) {
 	assert.Len(t, counts, 1)
 }
 
-func TestAPermittedVideoLineLeavesOutWhatThePersonHolds(t *testing.T) {
-	a := newCountingAuthz(t, audit.CatalogReadsConfig{OmitEntitlementsFor: []string{videoClient}})
-
-	lines, _ := a.ask(t, videoClient, a.routes("read", heldValue)["one"])
-	audited := auditLines(lines)
-	assert.Contains(t, audited, readerID)
-	assert.Contains(t, audited, catalogHash)
-	assert.NotContains(t, audited, alsoHeld)
-
-	lines, _ = a.ask(t, videoClient, a.routes("read", notHeld)["one"])
-	assert.Contains(t, auditLines(lines), `"attribute_value":"`+notHeld, "a refusal keeps what was missing")
-	assert.Contains(t, auditLines(lines), alsoHeld, "and what was held")
-
-	lines, _ = a.ask(t, nodeClient, a.routes("read", heldValue)["one"])
-	assert.Contains(t, auditLines(lines), alsoHeld, "other callers are unchanged")
+func TestADecisionLineLeavesOutWhatThePersonHolds(t *testing.T) {
+	for _, caller := range []string{videoClient, nodeClient, "arkavo"} {
+		for value, refused := range map[string]bool{heldValue: false, notHeld: true} {
+			for _, route := range []string{"one", "many", "bulk"} {
+				t.Run(caller+" "+route, func(t *testing.T) {
+					a := newCountingAuthz(t, audit.CatalogReadsConfig{})
+					lines, _ := a.ask(t, caller, a.routes("read", value)[route])
+					audited := auditLines(lines)
+					assert.Contains(t, audited, readerID)
+					assert.Contains(t, audited, catalogHash)
+					assert.Contains(t, audited, value)
+					assert.NotContains(t, audited, alsoHeld)
+					assert.NotContains(t, audited, "entitlements")
+					if refused {
+						assert.NotContains(t, audited, heldValue)
+						assert.Contains(t, audited, `"attribute_value":"`+notHeld, "what was missing")
+						assert.Contains(t, audited, `"deny_reason":"patreon_membership"`)
+					} else {
+						assert.NotContains(t, audited, "deny_reason")
+					}
+				})
+			}
+		}
+	}
 }
 
 func auditLines(lines string) string {

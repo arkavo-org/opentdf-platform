@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/opentdf/platform/service/internal/subjectmappingbuiltin"
 )
 
 type DecisionResult int
@@ -22,16 +20,15 @@ func (dr DecisionResult) String() string {
 	}[dr]
 }
 
+// EntityChainEntitlement is an entity that took part. What it holds is not logged.
 type EntityChainEntitlement struct {
-	EntityID                 string   `json:"entityId"`
-	EntityCatagory           string   `json:"entityCatagory"`
-	AttributeValueReferences []string `json:"attributeValueReferences"`
+	EntityID       string `json:"entityId"`
+	EntityCatagory string `json:"entityCatagory"`
 }
 
 type EntityDecision struct {
-	EntityID     string   `json:"id"`
-	Decision     string   `json:"decision"`
-	Entitlements []string `json:"entitlements"`
+	EntityID string `json:"id"`
+	Decision string `json:"decision"`
 }
 
 type GetDecisionEventParams struct {
@@ -43,6 +40,8 @@ type GetDecisionEventParams struct {
 	FQNs                    []string
 }
 
+// GetDecisionV2EventParams is what a decision line says: who asked for what and
+// the result with its rules, not what else the person holds.
 type GetDecisionV2EventParams struct {
 	// EntityID is the audited actor.
 	EntityID string
@@ -58,7 +57,6 @@ type GetDecisionV2EventParams struct {
 	Caller                         string
 	ActionName                     string
 	Decision                       DecisionResult
-	Entitlements                   subjectmappingbuiltin.AttributeValueFQNsToActions
 	FulfillableObligationValueFQNs []string
 	ObligationsSatisfied           bool
 	// Allow ResourceDecisions to be typed by the caller as structure is in-flight
@@ -110,14 +108,6 @@ func CreateV2GetDecisionEvent(ctx context.Context, params GetDecisionV2EventPara
 		result = ActionResultFailure
 	}
 
-	actorAttributes := []any{
-		struct {
-			Entitlements subjectmappingbuiltin.AttributeValueFQNsToActions `json:"entitlements_relevant_to_decision"`
-		}{
-			Entitlements: params.Entitlements,
-		},
-	}
-
 	fulfillable := params.FulfillableObligationValueFQNs
 	if fulfillable == nil {
 		fulfillable = []string{}
@@ -147,7 +137,7 @@ func CreateV2GetDecisionEvent(ctx context.Context, params GetDecisionV2EventPara
 		},
 		Actor: auditEventActor{
 			ID:         params.EntityID,
-			Attributes: actorAttributes,
+			Attributes: []any{},
 		},
 		EventMetaData: eventMetadata,
 		ClientInfo: eventClientInfo{
@@ -164,13 +154,11 @@ func buildActorAttributes(entityChainEntitlements []EntityChainEntitlement) []an
 	actorAttributes := make([]any, len(entityChainEntitlements))
 	for i, v := range entityChainEntitlements {
 		actorAttributes[i] = struct {
-			EntityID                 string   `json:"entityId"`
-			EntityCategory           string   `json:"entityCategory"`
-			AttributeValueReferences []string `json:"attributeValueReferences"`
+			EntityID       string `json:"entityId"`
+			EntityCategory string `json:"entityCategory"`
 		}{
-			EntityID:                 v.EntityID,
-			EntityCategory:           v.EntityCatagory,
-			AttributeValueReferences: v.AttributeValueReferences,
+			EntityID:       v.EntityID,
+			EntityCategory: v.EntityCatagory,
 		}
 	}
 	return actorAttributes
@@ -181,9 +169,8 @@ func buildEventMetadata(entityDecisions []EntityDecision) auditEventMetadata {
 
 	for i, v := range entityDecisions {
 		entities[i] = map[string]any{
-			"id":           v.EntityID,
-			"decision":     v.Decision,
-			"entitlements": v.Entitlements,
+			"id":       v.EntityID,
+			"decision": v.Decision,
 		}
 	}
 

@@ -399,6 +399,10 @@ func applyObligationsAndConsolidate(
 		// Step 3: Create audit snapshot (always includes obligation context)
 		resourceDecisionAuditRecords[resourceDecisionIdx] = *currentResourceDecision
 		resourceDecisionAuditRecords[resourceDecisionIdx].RequiredObligationValueFQNs = obligationFQNs
+		if currentResourceDecision.Passed {
+			// Nothing was denied.
+			resourceDecisionAuditRecords[resourceDecisionIdx].DenyReason = ""
+		}
 	}
 
 	return consolidated, resourceDecisionAuditRecords, nil

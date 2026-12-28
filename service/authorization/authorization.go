@@ -617,9 +617,8 @@ func (as *AuthorizationService) getDecisions(ctx context.Context, dr *authorizat
 					}
 					entityCategory := entities[entIdx].GetCategory()
 					auditECEntitlements = append(auditECEntitlements, audit.EntityChainEntitlement{
-						EntityID:                 entityID,
-						EntityCatagory:           entityCategory.String(),
-						AttributeValueReferences: e.GetAttributeValueFqns(),
+						EntityID:       entityID,
+						EntityCatagory: entityCategory.String(),
 					})
 
 					// If entity type unspecified, include in access decision to err on the side of caution
@@ -652,14 +651,9 @@ func (as *AuthorizationService) getDecisions(ctx context.Context, dr *authorizat
 					}
 
 					// Add entity decision to audit list
-					entityEntitlementFqns := subjectEntityAttrValues[entityID]
-					if entityEntitlementFqns == nil {
-						entityEntitlementFqns = []string{}
-					}
 					auditEntityDecisions = append(auditEntityDecisions, audit.EntityDecision{
-						EntityID:     entityID,
-						Decision:     entityDecision.String(),
-						Entitlements: entityEntitlementFqns,
+						EntityID: entityID,
+						Decision: entityDecision.String(),
 					})
 				}
 			}

@@ -404,7 +404,7 @@ logger:
 					Count:               true,
 					Clients:             []string{"client:catalog-node"},
 					LogRefusals:         true,
-					OmitEntitlementsFor: []string{"client:arks-media"},
+					OmitEntitlementsFor: []any{"client:arks-media"},
 				}, cfg.Logger.CatalogReads)
 				// Value from defaults
 				assert.Equal(t, []string{"all"}, cfg.Mode)
