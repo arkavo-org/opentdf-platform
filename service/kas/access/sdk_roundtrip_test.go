@@ -20,6 +20,7 @@ import (
 	"github.com/opentdf/platform/service/logger/audit"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
 	"golang.org/x/oauth2"
 )
 
@@ -44,6 +45,8 @@ func roundTripProvider(t *testing.T) (*Provider, string) {
 	publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public})
 
 	p, _, _ := releasingProviderWithKey(t, string(privatePEM), string(publicPEM))
+	p.SDK = &otdf.SDK{AuthorizationV2: &permittingAuthz{}}
+	p.Tracer = noop.NewTracerProvider().Tracer("")
 	return p, string(publicPEM)
 }
 
@@ -170,13 +173,18 @@ func TestSDKRoundTrip_TakenDownPolicyRefused(t *testing.T) {
 	require.ErrorContains(t, err, errWordContentRemoved)
 }
 
-// An SDK-written TDF with no data attributes is refused with its own word.
-func TestSDKRoundTrip_NoDataAttributesRefused(t *testing.T) {
+// An SDK-written TDF with no data attributes opens unless they are required.
+func TestSDKRoundTrip_NoDataAttributes(t *testing.T) {
 	p, kasPublic := roundTripProvider(t)
 	client, kasURL := roundTripKAS(t, p)
 	tdf := encryptWith(t, client, kasURL, kasPublic, []byte("no attributes"))
 
-	_, err := decrypt(t, client, kasURL, tdf)
+	plain, err := decrypt(t, client, kasURL, tdf)
+	require.NoError(t, err)
+	require.Equal(t, "no attributes", string(plain))
+
+	p.RequireDataAttributes = true
+	_, err = decrypt(t, client, kasURL, tdf)
 	require.ErrorIs(t, err, otdf.ErrRewrapForbidden)
 	require.ErrorContains(t, err, errWordNoDataAttributes)
 }

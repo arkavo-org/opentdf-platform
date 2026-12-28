@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -59,7 +60,7 @@ func TestVerifyRewrapRequests_PolicyBindingEncodings(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p, _, _ := releasingProvider(t)
-			req := requestWithBinding(t, policyBytes(t, attrPolicy()), "policy-1", tt.encode, kaoID)
+			req := requestWithBinding(t, policyBytes(t, &Policy{UUID: uuid.New()}), "policy-1", tt.encode, kaoID)
 			if tt.wantLen != 0 {
 				require.Len(t, req.GetKeyAccessObjects()[0].GetKeyAccessObject().GetPolicyBinding().GetHash(), tt.wantLen)
 			}

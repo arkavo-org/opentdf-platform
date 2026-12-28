@@ -151,15 +151,15 @@ func TestCanAccess_EnforcedDissem(t *testing.T) {
 		requester string
 		want      bool
 	}{
-		{"requester named in dissem is released", dissemPolicy(true, otherDID, listedDID), listedDID, true},
-		{"a person named in dissem is released", dissemPolicy(true, personSub), personSub, true},
-		{"requester outside dissem is denied", dissemPolicy(true, otherDID), listedDID, false},
-		{"a person outside dissem is denied", dissemPolicy(true, listedDID), personSub, false},
-		{"match is exact", dissemPolicy(true, strings.ToLower(listedDID)), listedDID, false},
-		{"an empty dissem entry admits nobody", dissemPolicy(true, ""), listedDID, false},
-		{"a requester without sub is denied by a non-empty list", dissemPolicy(true, listedDID), "", false},
-		{"empty dissem defers to ABAC", dissemPolicy(true), listedDID, true},
-		{"requester named in dissem still needs data attributes", dissemPolicy(false, listedDID), listedDID, false},
+		{"requester named in dissem is released", dissemPolicy(false, otherDID, listedDID), listedDID, true},
+		{"a person named in dissem is released", dissemPolicy(false, personSub), personSub, true},
+		{"requester outside dissem is denied", dissemPolicy(false, otherDID), listedDID, false},
+		{"a person outside dissem is denied", dissemPolicy(false, listedDID), personSub, false},
+		{"match is exact", dissemPolicy(false, strings.ToLower(listedDID)), listedDID, false},
+		{"an empty dissem entry admits nobody", dissemPolicy(false, ""), listedDID, false},
+		{"a requester without sub is denied by a non-empty list", dissemPolicy(false, listedDID), "", false},
+		{"empty dissem defers to ABAC", dissemPolicy(false), listedDID, true},
+		{"requester named in dissem still needs ABAC for data attributes", dissemPolicy(true, listedDID), listedDID, true},
 		{"denied by dissem never reaches the authorization service", dissemPolicy(true, otherDID), listedDID, false},
 	}
 	for _, tt := range tests {
@@ -185,7 +185,7 @@ func TestCanAccess_EnforcedDissem(t *testing.T) {
 // dissem is logged as not enforced and ABAC alone decides.
 func TestCanAccess_DissemOffKeepsUpstreamBehaviour(t *testing.T) {
 	tok := &entity.Token{EphemeralId: "rewrap-token", Jwt: "raw"}
-	for _, pol := range []*Policy{dissemPolicy(true, otherDID), dissemPolicy(true, "")} {
+	for _, pol := range []*Policy{dissemPolicy(false, otherDID), dissemPolicy(false, ""), dissemPolicy(true, otherDID)} {
 		p, authz, buf := abacProvider(false)
 		res, err := p.canAccess(t.Context(), tok, []*Policy{pol}, nil, listedDID)
 		require.NoError(t, err)
@@ -206,13 +206,12 @@ func TestCanAccess_DissemJudgedPerPolicy(t *testing.T) {
 	listed.Body.DataAttributes = []Attribute{{URI: "https://example.com/attr/Listed/value/A"}}
 	unlisted := dissemPolicy(true, otherDID)
 	unlisted.Body.DataAttributes = []Attribute{{URI: "https://example.com/attr/Unlisted/value/B"}}
-	noAttrs := dissemPolicy(false, listedDID)
-	open := dissemPolicy(true)
-	open.Body.DataAttributes = []Attribute{{URI: "https://example.com/attr/Open/value/C"}}
+	unlistedNoAttrs := dissemPolicy(false, otherDID)
+	open := dissemPolicy(false)
 
 	for _, order := range [][]*Policy{
-		{listed, unlisted, noAttrs, open},
-		{unlisted, noAttrs, open, listed},
+		{listed, unlisted, unlistedNoAttrs, open},
+		{unlisted, unlistedNoAttrs, open, listed},
 	} {
 		p, authz, _ := abacProvider(true)
 		res, err := p.canAccess(t.Context(), tok, order, nil, listedDID)
@@ -221,10 +220,10 @@ func TestCanAccess_DissemJudgedPerPolicy(t *testing.T) {
 		got := accessByPolicy(t, res)
 		assert.True(t, got[listed])
 		assert.False(t, got[unlisted])
-		assert.False(t, got[noAttrs])
+		assert.False(t, got[unlistedNoAttrs])
 		assert.True(t, got[open])
-		assert.ElementsMatch(t, [][]string{{"https://example.com/attr/Listed/value/A"}, {"https://example.com/attr/Open/value/C"}}, authz.askedFQNs(),
-			"only the attributes of policies dissem admits reach the authorization service")
+		assert.Equal(t, [][]string{{"https://example.com/attr/Listed/value/A"}}, authz.askedFQNs(),
+			"only the listed policy's attributes reach the authorization service")
 	}
 }
 
@@ -296,11 +295,7 @@ func dissemKAS(t *testing.T, enforce bool) *Provider {
 	d := trust.NewDelegatingKeyService(svc, log, nil)
 	d.RegisterKeyManagerCtx(svc.Name(), func(context.Context, *trust.KeyManagerFactoryOptions) (trust.KeyManager, error) { return svc, nil })
 	d.SetDefaultMode(svc.Name(), "", nil)
-	p := &Provider{
-		Logger: log, KeyDelegator: d,
-		SDK:    &otdf.SDK{AuthorizationV2: &permittingAuthz{}},
-		Tracer: noop.NewTracerProvider().Tracer(""),
-	}
+	p := &Provider{Logger: log, KeyDelegator: d}
 	p.EnforceDissem = enforce
 	return p
 }
@@ -359,8 +354,8 @@ func TestTDF3Rewrap_EnforcedDissemJudgesTheTokenSub(t *testing.T) {
 		t.Run(sub, func(t *testing.T) {
 			p := dissemKAS(t, true)
 			results := rewrapAs(t, p, sub, []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
-				dissemRequest(t, dissemPolicy(true, otherDID, sub), "policy-listed", "kao-a1", "kao-a2"),
-				dissemRequest(t, dissemPolicy(true, otherDID), "policy-unlisted", "kao-b1", "kao-b2"),
+				dissemRequest(t, dissemPolicy(false, otherDID, sub), "policy-listed", "kao-a1", "kao-a2"),
+				dissemRequest(t, dissemPolicy(false, otherDID), "policy-unlisted", "kao-b1", "kao-b2"),
 			})
 			require.Len(t, results["policy-listed"], 2)
 			for id, r := range results["policy-listed"] {
@@ -381,7 +376,7 @@ func TestTDF3Rewrap_EnforcedDissemJudgesTheTokenSub(t *testing.T) {
 func TestTDF3Rewrap_DissemOffReleasesAsUpstream(t *testing.T) {
 	p := dissemKAS(t, false)
 	results := rewrapAs(t, p, listedDID, []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
-		dissemRequest(t, dissemPolicy(true, otherDID), "policy-unlisted", "kao-b1"),
+		dissemRequest(t, dissemPolicy(false, otherDID), "policy-unlisted", "kao-b1"),
 	})
 	require.Len(t, results["policy-unlisted"], 1)
 	for id, r := range results["policy-unlisted"] {

@@ -71,6 +71,11 @@ type KASConfig struct {
 	// enforced and only the ABAC decision counts.
 	EnforceDissem bool `mapstructure:"enforce_dissem" json:"enforce_dissem"`
 
+	// RequireDataAttributes refuses the keys of a policy with no data
+	// attributes. Off (the default) releases them without an access decision,
+	// as upstream does.
+	RequireDataAttributes bool `mapstructure:"require_data_attributes" json:"require_data_attributes"`
+
 	// MaxMLKEMKAOsPerRequest caps the mlkem-wrapped key access objects in one
 	// rewrap request, summed across its policies. Each one can cost a billed
 	// KMS call before the policy binding and access decision are checked, so
@@ -144,6 +149,9 @@ func (p *Provider) ApplyConfig(cfg KASConfig, securityCfg *config.SecurityConfig
 	p.securityConfig = securityCfg
 
 	if p.Logger != nil {
+		if cfg.RequireDataAttributes {
+			p.Logger.Info("policies without data attributes are refused")
+		}
 		if skew := p.acceptableSkew(); skew > config.DefaultUnsafeClockSkew {
 			p.Logger.Warn("configured SRT acceptable skew exceeds default",
 				slog.Duration("configured_skew", skew),

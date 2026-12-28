@@ -341,14 +341,14 @@ func (p *Provider) StartTakedowns(ctx context.Context, cfg TakedownsConfig) (*Ta
 
 // checkReleasable runs the release checks that need the verified policy: a
 // policy reserved for the licensed media key server, one with no data
-// attributes, which leaves nothing to decide access on, then the takedown list
-// (when on). binding is the object's verified policy binding. It returns the
-// reason word for the audit record and the per-object error, or "" and nil.
+// attributes (when they are required), then the takedown list (when on).
+// binding is the object's verified policy binding. It returns the reason word
+// for the audit record and the per-object error, or "" and nil.
 func (p *Provider) checkReleasable(policy *Policy, binding []byte) (string, error) {
 	if policy.reservedForLicensedKeyServer {
 		return errWordLicensedPlaybackOnly, err403(errWordLicensedPlaybackOnly)
 	}
-	if len(policy.Body.DataAttributes) == 0 {
+	if p.RequireDataAttributes && len(policy.Body.DataAttributes) == 0 {
 		return errWordNoDataAttributes, err403(errWordNoDataAttributes)
 	}
 	if p.takedowns != nil {

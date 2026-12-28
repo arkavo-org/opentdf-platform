@@ -42,6 +42,7 @@ var attributesToMap = []string{
 }
 
 var successAttributeSets = [][]string{
+	{},
 	{"https://example.com/attr/language/value/english"},
 	{"https://example.com/attr/color/value/red"},
 	{"https://example.com/attr/color/value/red", "https://example.com/attr/color/value/green"},
@@ -57,7 +58,6 @@ var successAttributeSets = [][]string{
 }
 
 var failureAttributeSets = [][]string{
-	{}, // no data attributes: released to nobody
 	{"https://example.com/attr/language/value/english", "https://example.com/attr/language/value/french"},
 	{"https://example.com/attr/color/value/blue"},
 	{"https://example.com/attr/color/value/blue", "https://example.com/attr/color/value/green"},

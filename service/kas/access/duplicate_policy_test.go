@@ -18,7 +18,6 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwt"
 	"github.com/opentdf/platform/lib/ocrypto"
 	kaspb "github.com/opentdf/platform/protocol/go/kas"
-	otdf "github.com/opentdf/platform/sdk"
 	"github.com/opentdf/platform/service/internal/security"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/logger/audit"
@@ -26,7 +25,6 @@ import (
 	"github.com/opentdf/platform/service/trust"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/trace/noop"
 )
 
 const (
@@ -54,7 +52,7 @@ func newAuditBufferLogger() (*logger.Logger, *bytes.Buffer) {
 }
 
 // releasingProvider is a KAS that really unwraps and releases: an in-process
-// RSA key and an authorization service that permits everything, so a test can tell a released key from a refused one.
+// RSA key, so a test can tell a released key from a refused one.
 func releasingProvider(t *testing.T) (*Provider, *countingKeyManager, *bytes.Buffer) {
 	t.Helper()
 	return releasingProviderWithKey(t, rsaPrivate, rsaPublic)
@@ -79,11 +77,7 @@ func releasingProviderWithKey(t *testing.T, privatePEM, publicPEM string) (*Prov
 	d := trust.NewDelegatingKeyService(svc, log, nil)
 	d.RegisterKeyManagerCtx(svc.Name(), func(context.Context, *trust.KeyManagerFactoryOptions) (trust.KeyManager, error) { return km, nil })
 	d.SetDefaultMode(svc.Name(), "", nil)
-	return &Provider{
-		Logger: log, KeyDelegator: d,
-		SDK:    &otdf.SDK{AuthorizationV2: &permittingAuthz{}},
-		Tracer: noop.NewTracerProvider().Tracer(""),
-	}, km, buf
+	return &Provider{Logger: log, KeyDelegator: d}, km, buf
 }
 
 func policyBytes(t *testing.T, pol *Policy) []byte {
@@ -93,12 +87,12 @@ func policyBytes(t *testing.T, pol *Policy) []byte {
 	return []byte(base64.StdEncoding.EncodeToString(data))
 }
 
-// releasableRequest carries a policy with one data attribute, which
-// releasingProvider's authorization service permits, and KAOs wrapped to kasTestKID with a
+// releasableRequest carries a policy without data attributes (released
+// without an authorization round trip) and KAOs wrapped to kasTestKID with a
 // valid policy binding.
 func releasableRequest(t *testing.T, policyID string, kaoIDs ...string) *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
 	t.Helper()
-	return requestWithBody(t, policyBytes(t, attrPolicy()), policyID, kaoIDs...)
+	return requestWithBody(t, policyBytes(t, &Policy{UUID: uuid.New()}), policyID, kaoIDs...)
 }
 
 // requestWithBody is releasableRequest for a given base64 policy body; the
