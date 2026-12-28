@@ -57,6 +57,15 @@ attributes:
     name: declared
     rule: anyOf
     values: [{value: asked}, {value: other}]
+subject_mappings:
+  - attribute_value_fqn: https://patreon.arkavo.com/attr/declared/value/asked
+    inline_condition_set:
+      subject_sets:
+        - condition_groups:
+            - boolean_operator: AND
+              conditions:
+                - {subject_external_selector_value: .member, operator: IN, subject_external_values: ["yes"]}
+    actions: [{name: read}]
 registered_resources:
   - namespace: patreon.arkavo.com
     name: server
@@ -75,6 +84,7 @@ type readerERS struct {
 	panics bool
 	mode   audit.ReadMode
 	device *chaindevice.Device // of the chain's entity "d0", when set
+	member bool                // holds declared/asked too, by a subject mapping
 }
 
 func (e *readerERS) ResolveEntities(ctx context.Context, _ *entityresolutionV2.ResolveEntitiesRequest) (*entityresolutionV2.ResolveEntitiesResponse, error) {
@@ -93,6 +103,9 @@ func (e *readerERS) ResolveEntities(ctx context.Context, _ *entityresolutionV2.R
 	})
 	if err != nil {
 		return nil, err
+	}
+	if e.member {
+		props.Fields["member"] = structpb.NewStringValue("yes")
 	}
 	reps := []*entityresolutionV2.EntityRepresentation{{
 		OriginalId:      "e0",
@@ -393,8 +406,8 @@ func TestADecisionLineLeavesOutWhatARegisteredResourceHolds(t *testing.T) {
 	}
 }
 
-// A device that doesn't verify costs the person every grant. The log says how
-// many, never which.
+// A device that doesn't verify costs the person every grant. The log says so,
+// never which or how many.
 func TestWhatADeviceCostsIsNotListed(t *testing.T) {
 	for route := range newCountingAuthz(t, audit.CatalogReadsConfig{}).asks(nil, nil, heldValue) {
 		t.Run(route, func(t *testing.T) {
@@ -402,11 +415,28 @@ func TestWhatADeviceCostsIsNotListed(t *testing.T) {
 			a.ers.device = &chaindevice.Device{Class: chaindevice.ClassUnverified}
 			lines, _ := a.ask(t, videoClient, a.asks(withDevice(t), &policy.Action{Name: "read"}, heldValue)[route])
 			said := infoLines(t, lines)
-			assert.Contains(t, said, `"dropped_by_reason":{"unbound_device":2}`)
+			assert.Contains(t, said, `"dropped_reasons":["unbound_device"],"devices_count":1,`)
 			assert.NotContains(t, said, alsoHeld)
 			assert.Contains(t, lines, alsoHeld, "at Debug it is")
 		})
 	}
+	t.Run("entitlements", func(t *testing.T) {
+		const mapped = "https://patreon.arkavo.com/attr/declared/value/asked"
+		a := newCountingAuthz(t, audit.CatalogReadsConfig{})
+		a.ers.device, a.ers.member = &chaindevice.Device{Class: chaindevice.ClassUnverified}, true
+		lines, _ := a.ask(t, videoClient, func(ctx context.Context) error {
+			res, err := a.GetEntitlements(ctx, connect.NewRequest(&authzV2.GetEntitlementsRequest{EntityIdentifier: withDevice(t)}))
+			require.NoError(t, err)
+			for _, e := range res.Msg.GetEntitlements() {
+				assert.Empty(t, e.GetActionsPerAttributeValueFqn())
+			}
+			return nil
+		})
+		said := infoLines(t, lines)
+		assert.Contains(t, said, `"dropped_reasons":["unbound_device"],"devices_count":1,`)
+		assert.NotContains(t, said, "/value/")
+		assert.Contains(t, lines, mapped, "at Debug it is")
+	})
 }
 
 // withDevice is question's person with a device, the entity "d0".

@@ -34,14 +34,14 @@ earlier versions is ignored, and one line at startup says so.
 No decision line, permitted or refused, whoever asked, lists what the person holds.
 
 - **Version 2** lines name the account a verified token named, or
-  `unverified:<entity ID>`, the resource with its attributes, the result and how
-  each rule came out. A refusal names the attribute values that were missing. When
+  `unverified:<entity ID>`, or a registered resource by its FQN; the resource
+  with its attributes, the result and how each rule came out. A refusal names the attribute values that were missing. When
   only some rules failed, the others show what the person met.
 - **Version 1** lines name the entity chain and its entities by their IDs, the
   attributes asked about and the result.
-- When a creator's publishing is withheld, the line says why and how many grants
-  were withheld, not which.
-- `device rules dropped grants` says how many grants were dropped, not which.
+- When a creator's publishing is withheld, the line says why, not which grants or
+  how many.
+- `device rules dropped grants` says why, not which grants or how many.
 
 **Do not run production at `DEBUG` or `TRACE`:** those levels still write
 what people hold to the log.

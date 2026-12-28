@@ -395,7 +395,7 @@ func (as *AuthorizationService) GetEntitlements(ctx context.Context, req *connec
 		if !valueListOk {
 			as.logger.ErrorContext(
 				ctx, "an entity's entitlements are missing or not a list",
-				slog.String("entity_id", entityID),
+				slog.Int("entity_index", idx),
 				slog.String("type", fmt.Sprintf("%T", resultsEntitlements[entityID])),
 			)
 			return resp, nil

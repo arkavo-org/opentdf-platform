@@ -119,11 +119,15 @@ func TestConfig_ReloadIgnoresTheOldEntitlementsSettingsType(t *testing.T) {
 	loader.getConfigKeysFn = func() ([]string, error) { return []string{"logger.catalog_reads.omit_entitlements_for"}, nil }
 	loader.getFn = func(string) (any, error) { return value, nil }
 	config := &Config{reloadMux: &sync.Mutex{}}
+	config.Logger.CatalogReads.Count = true
+	config.Logger.CatalogReads.Clients = []string{"client:catalog-node"}
 	config.AddLoader(loader)
 	for _, value = range []any{[]any{"client:arks-media"}, "x", map[string]any{"a": 1}, true, nil, []any{""}} {
 		err := config.Reload(t.Context())
-		require.NotErrorIs(t, err, ErrUnmarshallingConfig, "%v", value)
+		require.NoError(t, err, "%v", value)
 		assert.Equal(t, value, config.Logger.CatalogReads.OmitEntitlementsFor)
+		assert.True(t, config.Logger.CatalogReads.Count)
+		assert.Equal(t, []string{"client:catalog-node"}, config.Logger.CatalogReads.Clients)
 	}
 }
 

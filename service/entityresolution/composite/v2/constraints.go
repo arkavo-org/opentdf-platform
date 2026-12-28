@@ -122,7 +122,6 @@ func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.S
 	attrs := []slog.Attr{
 		slog.String("sub", sub),
 		slog.String("reason", denial.Reason),
-		slog.Int("withheld_count", len(withheld)),
 		slog.String("since", denial.Since),
 		slog.String("report_id", denial.ReportID),
 	}
@@ -146,12 +145,11 @@ func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.S
 		auditSub = "(none)"
 	}
 	s.logger.Audit.EntitlementWithheld(ctx, audit.EntitlementWithheldEventParams{
-		Constraint:    publishingConstraint,
-		Subject:       auditSub,
-		Reason:        denial.Reason,
-		Since:         denial.Since,
-		ReportID:      denial.ReportID,
-		WithheldCount: len(withheld),
+		Constraint: publishingConstraint,
+		Subject:    auditSub,
+		Reason:     denial.Reason,
+		Since:      denial.Since,
+		ReportID:   denial.ReportID,
 	})
 
 	return withoutPublishing(grants)

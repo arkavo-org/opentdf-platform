@@ -141,6 +141,26 @@ func TestPublishing_AllValuesOfDefinition(t *testing.T) {
 	assert.ElementsMatch(t, []string{creatorProValue, perCreatorValue}, got)
 }
 
+// The lines say that publishing is withheld and why. How many grants, and
+// which, is only at Debug.
+func TestPublishing_LogsNoGrants(t *testing.T) {
+	for name, err := range map[string]error{"WARN": suspended(), "ERROR": denied(publishingstatus.ReasonForbidden)} {
+		log, buf := bufferLogger()
+		creator := fakeSourceOwning("creator", fakeSource{res: granting(publishValue, creatorAdmin)}, creatorDef)
+		svc := newTestService(t, testConfig(), verifiersFor(&fakeVerifier{}), []configuredSource{creator, patreonSource()}, nil)
+		svc.publishing, svc.logger = fakePublishing{err: err}, log
+		creatorEvidence(t, svc)
+
+		said := infoLines(t, buf)
+		assert.NotContains(t, said, "/value/")
+		assert.NotContains(t, said, "count")
+		assert.Equal(t, name, logRecord(t, buf, publishingWithheldMsg)["level"])
+		values := logRecord(t, buf, "composite: the withheld publishing grants")
+		assert.Equal(t, "DEBUG", values["level"])
+		assert.ElementsMatch(t, []any{publishValue, creatorAdmin}, values["withheld"])
+	}
+}
+
 func TestPublishing_CancelledContext(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
@@ -245,8 +265,9 @@ func TestPublishing_LogsWithoutSecret(t *testing.T) {
 			rec := logRecord(t, buf, publishingWithheldMsg)
 			assert.Equal(t, creatorSub, rec["sub"])
 			assert.Equal(t, tc.reason, rec["reason"])
-			assert.InDelta(t, 1, rec["withheld_count"], 0)
-			assert.NotContains(t, rec, "withheld")
+			said := infoLines(t, buf)
+			assert.Contains(t, said, publishingWithheldMsg)
+			assert.NotContains(t, said, "/value/")
 			assert.Contains(t, rawAudit, "entitlementWithheld-publishing_status")
 			for _, out := range []string{buf.String(), rawAudit, svc.cfg.LogValue().String(), fmt.Sprintf("%+v %#v", svc.cfg, svc.cfg)} {
 				assert.NotContains(t, out, secret)
@@ -343,8 +364,8 @@ func TestPublishing_AuditEventOnWithhold(t *testing.T) {
 	assert.Equal(t, publishingstatus.ReasonSuspended, meta["reason"])
 	assert.Equal(t, "r1", meta["report_id"])
 	assert.Equal(t, "publishing_status", meta["constraint"])
-	assert.InDelta(t, 1, meta["withheld_count"], 0)
-	assert.NotContains(t, fmt.Sprint(withheld[0]), publishValue)
+	assert.Len(t, meta, 4, "constraint, reason, since and report_id")
+	assert.NotContains(t, fmt.Sprint(withheld[0]), "/value/")
 	assert.NotContains(t, meta, "cause")
 	assert.Equal(t, creatorSub, field(t, withheld[0], "actor")["id"])
 

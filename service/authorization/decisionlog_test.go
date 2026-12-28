@@ -7,9 +7,11 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/opentdf/platform/protocol/go/authorization"
 	"github.com/opentdf/platform/protocol/go/entityresolution"
@@ -36,7 +38,7 @@ func (failingERS) ResolveEntities(context.Context, *entityresolution.ResolveEnti
 
 // decisionLog asks about value1 for the user e1, whose entitlements query
 // evaluates to, and returns what a log at INFO has.
-func decisionLog(t *testing.T, query string, ers sdkconnect.EntityResolutionServiceClient) string {
+func decisionLog(t *testing.T, query func(*rego.Rego), ers sdkconnect.EntityResolutionServiceClient) string {
 	t.Helper()
 	listAttributeResp = attr.ListAttributesResponse{}
 	resolveEntitiesResp = entityresolution.ResolveEntitiesResponse{EntityRepresentations: []*entityresolution.EntityRepresentation{{OriginalId: "e1"}}}
@@ -50,7 +52,7 @@ func decisionLog(t *testing.T, query string, ers sdkconnect.EntityResolutionServ
 			Value: &policy.Value{Fqn: mockFqn1},
 		},
 	}}
-	eval, err := rego.New(rego.Query(query)).PrepareForEval(t.Context())
+	eval, err := rego.New(query).PrepareForEval(t.Context())
 	require.NoError(t, err)
 
 	buf := &bytes.Buffer{}
@@ -80,7 +82,7 @@ func TestAVersion1DecisionLineLeavesOutWhatThePersonHolds(t *testing.T) {
 		"DECISION_DENY":   {`"` + otherHeld + `"`, "failure"},
 	} {
 		t.Run(decision, func(t *testing.T) {
-			lines := decisionLog(t, `{"e1": [`+tc.held+`]}`, &myERSClient{})
+			lines := decisionLog(t, rego.Query(`{"e1": [`+tc.held+`]}`), &myERSClient{})
 			assert.NotContains(t, lines, otherHeld)
 			var line struct {
 				Audit map[string]any `json:"audit"`
@@ -111,16 +113,27 @@ func TestAVersion1ProblemLineLeavesOutWhatThePersonHolds(t *testing.T) {
 	}{
 		"several results":   {`[` + held + `, ` + held + `][_]`, "multiple entitlement results", &myERSClient{}},
 		"not a map":         {`["` + otherHeld + `"]`, "entitlements is not a map", &myERSClient{}},
-		"entity missing":    {`{"e2": ["` + otherHeld + `"]}`, "missing or not a list", &myERSClient{}},
+		"entity missing":    {`{"e2": ["` + otherHeld + `"]}`, `"entity_index":0,"type":"<nil>"`, &myERSClient{}},
 		"resolver has none": {held, "error calling ERS", failingERS{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			lines := decisionLog(t, tc.query, tc.ers)
+			lines := decisionLog(t, rego.Query(tc.query), tc.ers)
 			assert.Contains(t, lines, tc.says)
 			assert.NotContains(t, lines, otherHeld)
 			assert.NotContains(t, lines, "bob.smith")
+			for _, line := range strings.Split(lines, "\n") {
+				if strings.Contains(line, tc.says) {
+					assert.NotContains(t, line, `"e1"`, "the caller chose it")
+				}
+			}
 		})
 	}
+	t.Run("no expressions", func(t *testing.T) {
+		generated := ast.NewExpr(ast.BooleanTerm(true))
+		generated.Generated = true
+		lines := decisionLog(t, rego.ParsedQuery(ast.NewBody(generated)), &myERSClient{})
+		assert.Contains(t, lines, `"level":"WARN","msg":"no entitlement expressions"}`)
+	})
 	t.Run("unknown value", func(t *testing.T) {
 		buf := &bytes.Buffer{}
 		as := &AuthorizationService{logger: &logger.Logger{Logger: slog.New(slog.NewJSONHandler(buf, nil))}}

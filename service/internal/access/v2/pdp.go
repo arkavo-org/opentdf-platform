@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -625,21 +626,17 @@ func narrowGrants[V any](grants map[string]V, rules *chaindevice.Rules, devices 
 	return dropped
 }
 
-// logDroppedGrants logs at Info how many grants the device rules dropped, by
-// why, when there are any, so a denial a device rule caused can be told from one
-// policy caused. Which grants they are is what the person holds: only at Debug.
+// logDroppedGrants logs at Info that the device rules dropped grants and why,
+// when they did, so a denial a device rule caused can be told from one policy
+// caused. Which grants, and how many, is what the person holds: only at Debug.
 // l names the entity.
 func logDroppedGrants(ctx context.Context, l *slog.Logger, dropped map[string]string, devicesCount int) {
 	if len(dropped) == 0 {
 		return
 	}
-	byReason := make(map[string]int)
-	for _, why := range dropped {
-		byReason[why]++
-	}
 	l.InfoContext(
 		ctx, "device rules dropped grants",
-		slog.Any("dropped_by_reason", byReason),
+		slog.Any("dropped_reasons", slices.Compact(slices.Sorted(maps.Values(dropped)))),
 		slog.Int("devices_count", devicesCount),
 	)
 	l.DebugContext(ctx, "grants the device rules dropped", slog.Any("dropped", dropped))
