@@ -71,6 +71,11 @@ type KASConfig struct {
 	// enforced and only the ABAC decision counts.
 	EnforceDissem bool `mapstructure:"enforce_dissem" json:"enforce_dissem"`
 
+	// RequireDataAttributes refuses the keys of a policy with no data
+	// attributes. Off (the default) releases them without an access decision,
+	// as upstream does.
+	RequireDataAttributes bool `mapstructure:"require_data_attributes" json:"require_data_attributes"`
+
 	// MaxMLKEMKAOsPerRequest caps the mlkem-wrapped key access objects in one
 	// rewrap request, summed across its policies. Each one can cost a billed
 	// KMS call before the policy binding and access decision are checked, so
@@ -137,13 +142,21 @@ func (p *Provider) IsReady(ctx context.Context) error {
 	return nil
 }
 
-// ApplyConfig stores the latest KAS configuration, tracks the associated security
-// overrides, and emits a warning when the configured clock skew exceeds the default.
+// ApplyConfig stores the latest KAS configuration and tracks the associated security
+// overrides. It logs when require_data_attributes is on, and warns when a change
+// turned it off and when the configured clock skew exceeds the default.
 func (p *Provider) ApplyConfig(cfg KASConfig, securityCfg *config.SecurityConfig) {
+	wasRequired := p.RequireDataAttributes
 	p.KASConfig = cfg
 	p.securityConfig = securityCfg
 
 	if p.Logger != nil {
+		switch {
+		case cfg.RequireDataAttributes:
+			p.Logger.Info("policies without data attributes are refused")
+		case wasRequired:
+			p.Logger.Warn("policies without data attributes are no longer refused")
+		}
 		if skew := p.acceptableSkew(); skew > config.DefaultUnsafeClockSkew {
 			p.Logger.Warn("configured SRT acceptable skew exceeds default",
 				slog.Duration("configured_skew", skew),
@@ -220,7 +233,7 @@ func (kasCfg KASConfig) String() string {
 	}
 
 	return fmt.Sprintf(
-		"KASConfig{Keyring:%v, ECCertID:%q, RSACertID:%q, RootKey:%s, KeyCacheExpiration:%s, ECTDFEnabled:%t, Preview:%+v, RegisteredKASURI:%q}",
+		"KASConfig{Keyring:%v, ECCertID:%q, RSACertID:%q, RootKey:%s, KeyCacheExpiration:%s, ECTDFEnabled:%t, Preview:%+v, RegisteredKASURI:%q, EnforceDissem:%t, RequireDataAttributes:%t}",
 		kasCfg.Keyring,
 		kasCfg.ECCertID,
 		kasCfg.RSACertID,
@@ -229,6 +242,8 @@ func (kasCfg KASConfig) String() string {
 		kasCfg.ECTDFEnabled,
 		kasCfg.Preview,
 		kasCfg.RegisteredKASURI,
+		kasCfg.EnforceDissem,
+		kasCfg.RequireDataAttributes,
 	)
 }
 
@@ -247,6 +262,8 @@ func (kasCfg KASConfig) LogValue() slog.Value {
 		slog.Bool("ec_tdf_enabled", kasCfg.ECTDFEnabled),
 		slog.Any("preview", kasCfg.Preview),
 		slog.String("registered_kas_uri", kasCfg.RegisteredKASURI),
+		slog.Bool("enforce_dissem", kasCfg.EnforceDissem),
+		slog.Bool("require_data_attributes", kasCfg.RequireDataAttributes),
 		slog.Any("takedowns", kasCfg.Takedowns),
 	)
 }

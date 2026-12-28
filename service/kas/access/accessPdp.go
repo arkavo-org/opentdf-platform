@@ -38,7 +38,9 @@ type PDPAccessResult struct {
 // https://github.com/opentdf/spec/blob/main/concepts/access_control.md:
 // the PEP checks the requesting entity's identifier against dissem); the
 // ABAC decision is still required. With it off, dissem is logged as not
-// enforced, as upstream does.
+// enforced, as upstream does. A policy with no data attributes that passes the
+// dissem check leaves nothing to decide: it is denied with
+// require_data_attributes on and released with it off.
 func (p *Provider) canAccess(ctx context.Context, token *entity.Token, policies []*Policy, fulfillableObligationFQNs []string, requester string) ([]PDPAccessResult, error) {
 	var res []PDPAccessResult
 	var resources []*authzV2.Resource
@@ -73,7 +75,7 @@ func (p *Provider) canAccess(ctx context.Context, token *entity.Token, policies 
 			})
 			idPolicyMap[id] = policy
 		} else {
-			res = append(res, PDPAccessResult{Access: true, Policy: policy})
+			res = append(res, PDPAccessResult{Access: !p.RequireDataAttributes, Policy: policy})
 		}
 	}
 

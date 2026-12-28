@@ -107,11 +107,17 @@ func roundTripKAS(t *testing.T, p *Provider) (*otdf.SDK, string) {
 // is kasPublic, with one data attribute.
 func encryptTo(t *testing.T, client *otdf.SDK, kasURL, kasPublic string, plaintext []byte) []byte {
 	t.Helper()
+	return encryptWith(t, client, kasURL, kasPublic, plaintext, roundTripAttr)
+}
+
+// encryptWith is encryptTo with the given data attributes.
+func encryptWith(t *testing.T, client *otdf.SDK, kasURL, kasPublic string, plaintext []byte, attributes ...string) []byte {
+	t.Helper()
 	var tdf bytes.Buffer
 	_, err := client.CreateTDF(&tdf, bytes.NewReader(plaintext),
 		otdf.WithAutoconfigure(false),
 		otdf.WithKasInformation(otdf.KASInfo{URL: kasURL, PublicKey: kasPublic, KID: kasTestKID, Algorithm: "rsa:2048"}),
-		otdf.WithDataAttributes(roundTripAttr),
+		otdf.WithDataAttributes(attributes...),
 	)
 	require.NoError(t, err)
 	return tdf.Bytes()
@@ -165,4 +171,26 @@ func TestSDKRoundTrip_TakenDownPolicyRefused(t *testing.T) {
 	_, err = decrypt(t, client, kasURL, tdf)
 	require.ErrorIs(t, err, otdf.ErrRewrapForbidden)
 	require.ErrorContains(t, err, errWordContentRemoved)
+}
+
+// An SDK-written TDF with no data attributes opens unless they are required.
+func TestSDKRoundTrip_NoDataAttributes(t *testing.T) {
+	p, kasPublic := roundTripProvider(t)
+	client, kasURL := roundTripKAS(t, p)
+	tdf := encryptWith(t, client, kasURL, kasPublic, []byte("no attributes"))
+
+	plain, err := decrypt(t, client, kasURL, tdf)
+	require.NoError(t, err)
+	require.Equal(t, "no attributes", string(plain))
+
+	p.RequireDataAttributes = true
+	_, err = decrypt(t, client, kasURL, tdf)
+	require.ErrorIs(t, err, otdf.ErrRewrapForbidden)
+	require.ErrorContains(t, err, errWordNoDataAttributes)
+
+	// One attribute is enough to be decided on, and released.
+	one := encryptWith(t, client, kasURL, kasPublic, []byte("one attribute"), roundTripAttr)
+	plain, err = decrypt(t, client, kasURL, one)
+	require.NoError(t, err)
+	require.Equal(t, "one attribute", string(plain))
 }

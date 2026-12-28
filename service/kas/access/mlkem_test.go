@@ -118,7 +118,13 @@ func mlkemWrap(t *testing.T, ek *mlkem.EncapsulationKey1024, dek []byte) []byte 
 
 func mlkemRewrapRequest(t *testing.T, ek *mlkem.EncapsulationKey1024, kid string) *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
 	t.Helper()
-	policyJSON, err := json.Marshal(&Policy{UUID: uuid.New()})
+	return mlkemRewrapRequestWith(t, &Policy{UUID: uuid.New()}, ek, kid)
+}
+
+// mlkemRewrapRequestWith is mlkemRewrapRequest for the given policy.
+func mlkemRewrapRequestWith(t *testing.T, pol *Policy, ek *mlkem.EncapsulationKey1024, kid string) *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+	t.Helper()
+	policyJSON, err := json.Marshal(pol)
 	require.NoError(t, err)
 	policyB64 := base64.StdEncoding.EncodeToString(policyJSON)
 

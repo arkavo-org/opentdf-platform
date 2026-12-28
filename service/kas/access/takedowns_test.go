@@ -735,6 +735,7 @@ func TestRefusalsAreAudited(t *testing.T) {
 	}{
 		{"content_removed", func(t *testing.T, p *Provider) { withLoadedTakedowns(t, p, down.String()) }, down, ordinaryPolicy(down), errWordContentRemoved},
 		{"licensed_playback_only", func(*testing.T, *Provider) {}, down, componentsPolicy(down, "[]"), errWordLicensedPlaybackOnly},
+		{"no_data_attributes", func(_ *testing.T, p *Provider) { p.RequireDataAttributes = true }, down, attributelessPolicies(down)["empty"], errWordNoDataAttributes},
 		{"takedowns_unavailable", func(_ *testing.T, p *Provider) {
 			p.takedowns = NewTakedownList(&fakeTakedownStore{}, TakedownsConfig{Table: "t"}, p.Logger)
 		}, down, ordinaryPolicy(down), errWordTakedownsUnavailable},
