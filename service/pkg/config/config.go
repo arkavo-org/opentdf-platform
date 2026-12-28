@@ -95,6 +95,9 @@ type Config struct {
 	loaders []Loader
 	// reloadMux ensures that the Reload function is thread-safe.
 	reloadMux *sync.Mutex
+	// changeMux orders configuration changes: each is reloaded and its hooks
+	// run before the next, whichever loader reports it.
+	changeMux *sync.Mutex
 }
 
 // SDKConfig represents the configuration for the SDK.
@@ -166,6 +169,8 @@ func (c *Config) WatchWithNamespaces(ctx context.Context, namespaces []Namespace
 		// It orchestrates the reloading of the entire configuration and then triggers the registered hooks.
 		loaderName := loader.Name()
 		onChangeCallback := func(ctx context.Context) error {
+			c.changeMux.Lock()
+			defer c.changeMux.Unlock()
 			slog.InfoContext(ctx, "configuration change detected, reloading...", slog.String("loader", loaderName))
 			if err := c.Reload(ctx); err != nil {
 				slog.ErrorContext(ctx, "failed to reload configuration", slog.Any("error", err))
@@ -346,6 +351,7 @@ func Load(ctx context.Context, loaders ...Loader) (*Config, error) {
 	config := &Config{
 		loaders:   loaders,
 		reloadMux: &sync.Mutex{},
+		changeMux: &sync.Mutex{},
 	}
 
 	if err := config.Reload(ctx); err != nil {

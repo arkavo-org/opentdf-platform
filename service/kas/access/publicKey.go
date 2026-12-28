@@ -50,9 +50,10 @@ func (p *Provider) lookupKid(ctx context.Context, algorithm string) (string, err
 }
 
 func (p *Provider) LegacyPublicKey(ctx context.Context, req *connect.Request[kaspb.LegacyPublicKeyRequest]) (*connect.Response[wrapperspb.StringValue], error) {
-	algorithm := req.Msg.GetAlgorithm()
-	if algorithm == "" {
-		algorithm = security.AlgorithmRSA2048
+	p = p.forRequest()
+	algorithm, err := p.publicKeyAlgorithm(ctx, req.Msg.GetAlgorithm())
+	if err != nil {
+		return nil, err
 	}
 	// The legacy endpoint returns no kid, and an mlkem-wrapped KAO without a
 	// kid can't be rewrapped, so it doesn't serve ML-KEM keys.
@@ -60,7 +61,6 @@ func (p *Provider) LegacyPublicKey(ctx context.Context, req *connect.Request[kas
 		return nil, connect.NewError(connect.CodeNotFound, errors.Join(ErrConfig, errors.New("mlkem:1024 is served only by PublicKey")))
 	}
 	var pem string
-	var err error
 
 	// Find the key ID
 	kid, err := p.lookupKid(ctx, algorithm)
@@ -106,9 +106,10 @@ func (p *Provider) PublicKey(ctx context.Context, req *connect.Request[kaspb.Pub
 	ctx, span := p.Start(ctx, "PublicKey")
 	defer span.End()
 
-	algorithm := req.Msg.GetAlgorithm()
-	if algorithm == "" {
-		algorithm = security.AlgorithmRSA2048
+	p = p.forRequest()
+	algorithm, err := p.publicKeyAlgorithm(ctx, req.Msg.GetAlgorithm())
+	if err != nil {
+		return nil, err
 	}
 	fmt := req.Msg.GetFmt()
 

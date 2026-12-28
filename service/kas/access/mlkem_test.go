@@ -94,10 +94,11 @@ func newMLKEMProviderWith(t *testing.T, enabled bool, wrap func(trust.KeyManager
 	cfg := KASConfig{Keyring: []CurrentKeyFor{{Algorithm: security.AlgorithmMLKEM1024, KID: "mlkem1"}}}
 	cfg.Preview.MLKEMTDFEnabled = enabled
 	return &Provider{
-		KeyDelegator: delegator,
-		KASConfig:    cfg,
-		Logger:       logger.CreateTestLogger(),
-		Tracer:       noop.NewTracerProvider().Tracer(""),
+		KeyDelegator:   delegator,
+		CryptoProvider: sc,
+		KASConfig:      cfg,
+		Logger:         logger.CreateTestLogger(),
+		Tracer:         noop.NewTracerProvider().Tracer(""),
 	}, dk
 }
 

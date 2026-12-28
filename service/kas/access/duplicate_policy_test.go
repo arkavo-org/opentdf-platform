@@ -77,7 +77,7 @@ func releasingProviderWithKey(t *testing.T, privatePEM, publicPEM string) (*Prov
 	d := trust.NewDelegatingKeyService(svc, log, nil)
 	d.RegisterKeyManagerCtx(svc.Name(), func(context.Context, *trust.KeyManagerFactoryOptions) (trust.KeyManager, error) { return km, nil })
 	d.SetDefaultMode(svc.Name(), "", nil)
-	return &Provider{Logger: log, KeyDelegator: d}, km, buf
+	return &Provider{Logger: log, KeyDelegator: d, CryptoProvider: sc}, km, buf
 }
 
 func policyBytes(t *testing.T, pol *Policy) []byte {

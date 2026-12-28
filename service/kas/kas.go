@@ -25,6 +25,9 @@ func OnConfigUpdate(p *access.Provider) serviceregistry.OnConfigUpdateHook {
 		if err != nil {
 			return fmt.Errorf("invalid kas cfg [%v] %w", cfg, err)
 		}
+		if err := kasCfg.CheckLoadedKeys(p.CryptoProvider); err != nil { //nolint:staticcheck // Legacy field retained during migration.
+			return fmt.Errorf("invalid kas cfg: %w", err)
+		}
 
 		p.ApplyConfig(kasCfg, p.SecurityConfig())
 		p.Logger.TraceContext(ctx, "kas config reloaded")
@@ -108,7 +111,10 @@ func NewRegistration(opts ...Option) *serviceregistry.Service[kasconnect.AccessS
 				} else {
 					// Set up both the legacy CryptoProvider and the new SecurityProvider
 					kasCfg.UpgradeMapToKeyring(srp.OTDF.CryptoProvider)
-					p.CryptoProvider = srp.OTDF.CryptoProvider //nolint:staticcheck // Legacy field retained during migration.
+					p.CryptoProvider = srp.OTDF.CryptoProvider                       //nolint:staticcheck // Legacy field retained during migration.
+					if err := kasCfg.CheckLoadedKeys(p.CryptoProvider); err != nil { //nolint:staticcheck // Legacy field retained during migration.
+						panic(fmt.Errorf("invalid kas cfg: %w", err))
+					}
 
 					inProcessService := initSecurityProviderAdapter(p.CryptoProvider, kasCfg, srp.Logger) //nolint:staticcheck // Legacy field retained during migration.
 

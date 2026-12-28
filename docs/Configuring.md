@@ -301,7 +301,7 @@ allowing multiple implementations.
 
 Root level key `cryptoProvider`
 
-Environment Variable: `OPENTDF_SERVER_CRYPTOPROVIDER_STANDARD='[{"alg":"rsa:2048","kid":"k1","private":"kas-private.pem","cert":"kas-cert.pem"}]'`
+Set `cryptoProvider.standard.keys` in the YAML file: this list can't be set from an environment variable.
 
 | Field                               | Description                                                               | Default    |
 | ----------------------------------- | ------------------------------------------------------------------------- | ---------- |
@@ -457,6 +457,8 @@ Root level key `security`
 
 > **Warning:** Increasing `unsafe.clock_skew` weakens token freshness guarantees. Only raise this value temporarily while you correct clock drift.
 
+When a configuration change is refused, by the KAS or by a service that handles it before the KAS, the KAS keeps the clock skew it had.
+
 ## Services Configuration
 
 Root level key `services`
@@ -465,12 +467,12 @@ Root level key `services`
 
 Root level key `kas`
 
-Environment Variable: `OPENTDF_SERVICES_KAS_KEYRING='[{"kid":"k1","alg":"rsa:2048"},{"kid":"k2","alg":"ec:secp256r1"}]'`
+Set the lists here, `keyring` and `allowed_algorithms`, in the YAML file: they can't be set from an environment variable.
 
 | Field                    | Description                                                                     | Default  |
 | ------------------------ | ------------------------------------------------------------------------------- | -------- |
 | `keyring.*.kid`          | Which key id this is binding                                                    |          |
-| `keyring.*.alg`          | (Optional) Associated algorithm. (Allows reusing KID with different algorithms) |          |
+| `keyring.*.alg`          | (Optional; required with `allowed_algorithms`) Associated algorithm. (Allows reusing KID with different algorithms) |          |
 | `keyring.*.legacy`       | Indicates this may be used for TDFs with no key ID; default if all unspecified. | inferred |
 | `preview.ec_tdf_enabled` | Whether tdf based ecc support is enabled.                                       | `false`  |
 | `preview.key_management` | Whether new key management features are enabled.                                | `false`  |
@@ -478,6 +480,7 @@ Environment Variable: `OPENTDF_SERVICES_KAS_KEYRING='[{"kid":"k1","alg":"rsa:204
 | `root_key`               | Key needed when new key_management functionality is enabled.                    |          |
 | `enforce_dissem`         | Enforce each policy's `dissem` list against the requester's token `sub`, for every caller. See below. | `false`  |
 | `require_data_attributes` | Refuse the keys of a policy that has no data attributes, for every caller. See below. | `false`  |
+| `allowed_algorithms`      | Key algorithms the KAS works with: a list of `rsa:2048`, `ec:secp256r1`, `mlkem:1024`. The first is the default for public key requests. See below. | no limit |
 | `max_mlkem_kaos_per_request` | Most `mlkem-wrapped` key access objects one rewrap request may carry, summed across its policies. `0` means the default; negative stops the server at startup. See below. | `128` |
 | `takedowns.table`        | DynamoDB table of taken-down policy uuids. Empty or absent turns takedowns off. See [Takedowns](#takedowns). |          |
 | `takedowns.region`       | AWS region of the table. Empty uses the AWS default configuration.              |          |
@@ -486,7 +489,16 @@ Environment Variable: `OPENTDF_SERVICES_KAS_KEYRING='[{"kid":"k1","alg":"rsa:204
 
 `enforce_dissem` (environment variable `OPENTDF_SERVICES_KAS_ENFORCE_DISSEM`, which takes effect only when the key is present in the YAML file; an empty environment value is ignored, and any other value that is not a boolean (`true` or `false`) stops the server at startup): when `true`, a policy whose `dissem` list is non-empty is released only when the list names the requesting entity's identifier, the verified access token's `sub`, exactly (case-sensitive, no trimming). An empty list, or no list, leaves the decision to ABAC alone, and the ABAC decision is always still required. A requester outside the list gets `forbidden` for every key access object of that policy, like an ABAC denial. When `false` (the default) the KAS keeps upstream's behaviour: `dissem` is logged as not enforced and ignored. Before enabling it, check which identifiers your TDFs put in `dissem`: a TDF that lists something other than its readers' token `sub` (a group name, an email address) becomes unreadable to them.
 
-`require_data_attributes` (environment variable `OPENTDF_SERVICES_KAS_REQUIRE_DATA_ATTRIBUTES`, which takes effect only when the key is present in the YAML file; an empty environment value is ignored, and any other value that is not a boolean (`true` or `false`) stops the server at startup): a policy with no data attributes gives nothing to decide access on. When `false` (the default) the KAS keeps upstream's behaviour and releases its keys without an access decision; the other checks still apply. When `true` its keys are released to nobody: each key access object fails with `no_data_attributes` (permission denied), whoever asks and whatever `dissem` or `enforce_dissem` say. A policy reserved for the licensed media key server keeps its own refusal, `licensed_playback_only`. The check runs after the policy binding is verified and before the [takedown list](#takedowns), so such a policy that is also taken down is refused, and audited, as `no_data_attributes`. Before enabling it, check that your TDFs carry at least one data attribute: one that has none does not open until its content is protected again with one, or the setting is off. When it is on, the KAS logs `policies without data attributes are refused` at startup, at level `info` (a logger set to `warn` or `error` hides it). Check for that line: a misspelled name leaves the setting off, and so does a name with no value unless the environment variable is set, which then decides. A change to the configuration file applies without a restart; it logs the same line, or the warning `policies without data attributes are no longer refused` when the setting goes off.
+`require_data_attributes` (environment variable `OPENTDF_SERVICES_KAS_REQUIRE_DATA_ATTRIBUTES`, which takes effect only when the key is present in the YAML file; an empty environment value is ignored, and any other value that is not a boolean (`true` or `false`) stops the server at startup): a policy with no data attributes gives nothing to decide access on. When `false` (the default) the KAS keeps upstream's behaviour and releases its keys without an access decision; the other checks still apply. When `true` its keys are released to nobody: each key access object fails with `no_data_attributes` (permission denied), whoever asks and whatever `dissem` or `enforce_dissem` say. A policy reserved for the licensed media key server keeps its own refusal, `licensed_playback_only`. The check runs after the policy binding is verified and before the [takedown list](#takedowns), so such a policy that is also taken down is refused, and audited, as `no_data_attributes`. Before enabling it, check that your TDFs carry at least one data attribute: one that has none does not open until its content is protected again with one, or the setting is off. When it is on, the KAS logs `policies without data attributes are refused` at startup, at level `info` (a logger set to `warn` or `error` hides it). Check for that line: a misspelled name leaves the setting off, and so does a name with no value unless the environment variable is set, which then decides. A change written into the configuration file applies without a restart (on macOS, a file replaced by a rename is not noticed: restart then); it logs the same line, or the warning `policies without data attributes are no longer refused` when the setting goes off.
+
+`allowed_algorithms` limits the key algorithms the KAS works with, by the names a public key request uses. Left out (the default), there is no limit, as upstream. With a list:
+
+* **Client session keys.** A rewrap returns each key wrapped to a key the client sends. A request with an RSA, EC or ML-KEM-1024 session key that is not allowed is refused as a whole with `algorithm_not_allowed` (invalid argument), before any key is unwrapped. Any other kind of key is refused as it is without a list. `rsa:2048` stands for RSA session keys of any size, `ec:secp256r1` for EC keys on any curve.
+* **Key access objects.** `wrapped` needs `rsa:2048`, `ec-wrapped` needs `ec:secp256r1`, and `mlkem-wrapped` needs `mlkem:1024`. One whose algorithm is not allowed fails on its own with `algorithm_not_allowed`; other key access objects in the request are unaffected. A type the KAS doesn't know still fails with `unsupported key type`.
+* **Public keys.** A request that names no algorithm gets the first one in the list (`rsa:2048` without a list). A request for an algorithm outside the list gets `not_found`. The legacy public key route never serves `mlkem:1024`, because it returns no `kid`: with `mlkem:1024` first, a request there that names no algorithm gets `not_found`, even when `rsa:2048` is also allowed.
+* **Loaded keys.** A keyring entry without an `alg`, or a keyring entry, `eccertid`, `rsacertid` or key in `server.cryptoProvider`, of an algorithm outside the list stops the server at startup. In a configuration change it is refused, and the configuration in use stays. The setting can't be combined with `preview.key_management`: registry keys are not checked, so the server doesn't start with both, and a server started with key management doesn't take a list in a configuration change.
+
+The list only takes away: rewraps with `ec:secp256r1` still need `ec_tdf_enabled`, and `mlkem:1024` still needs `preview.mlkem_tdf_enabled`. It doesn't govern the policy service's `base_key` in the well-known configuration. An empty list, an unknown name or a repeated one stops the server at startup. When it is set, the KAS logs `key algorithms are limited` with the list, at level `info`, at startup and at each accepted configuration change; when a change removes it, it logs the warning `key algorithms are no longer limited`. Check for the first line: a misspelled name, or a name with no value, leaves the limit off. Before setting it, check which session keys your clients send and which algorithms your stored TDFs are wrapped with: one wrapped only with an algorithm outside the list does not open.
 
 `max_mlkem_kaos_per_request` (environment variable `OPENTDF_SERVICES_KAS_MAX_MLKEM_KAOS_PER_REQUEST`, which takes effect only when the key is present in the YAML file; the value must be a decimal integer, and anything else stops the server at startup): each `mlkem-wrapped` key access object can cost a billed KMS `Decapsulate` call, made before the policy binding and access decision are checked, so this bounds what one request can spend. It does not limit how many requests a caller makes; add a rewrap check for that. Clients that split bulk rewraps (OpenTDFKit 6.0.1 sends at most 8 per request) are unaffected; the cap matters for clients that send a whole catalog in one request.
 

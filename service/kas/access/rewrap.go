@@ -429,6 +429,9 @@ func (p *Provider) extractSRTBody(ctx context.Context, headers http.Header, in *
 			p.Logger.WarnContext(ctx, "failure to parse clientPublicKey", slog.Any("error", err))
 			return nil, isV1, err400("clientPublicKey parse failure")
 		}
+		if err := p.checkClientKeyAlgorithm(ctx, security.AlgorithmMLKEM1024); err != nil {
+			return nil, isV1, err
+		}
 		return &requestBody, isV1, nil
 	}
 
@@ -445,15 +448,20 @@ func (p *Provider) extractSRTBody(ctx context.Context, headers http.Header, in *
 		return nil, isV1, err400("clientPublicKey parse failure")
 	}
 	// Check to make sure the clientPublicKey is a supported key type
+	var alg string
 	switch clientPublicKey.(type) {
 	case *rsa.PublicKey:
-		return &requestBody, isV1, nil
+		alg = security.AlgorithmRSA2048
 	case *ecdsa.PublicKey:
-		return &requestBody, isV1, nil
+		alg = security.AlgorithmECP256R1
 	default:
 		p.Logger.WarnContext(ctx, "unsupported clientPublicKey type", slog.String("type", fmt.Sprintf("%T", clientPublicKey)))
 		return nil, isV1, err400("clientPublicKey unsupported type")
 	}
+	if err := p.checkClientKeyAlgorithm(ctx, alg); err != nil {
+		return nil, isV1, err
+	}
+	return &requestBody, isV1, nil
 }
 
 func verifyPolicyBinding(ctx context.Context, policy []byte, kao *kaspb.UnsignedRewrapRequest_WithKeyAccessObject, symKey []byte, logger logger.Logger) error {
@@ -698,6 +706,7 @@ func getMapValue[Map ~map[K]V, K comparable, V any](m Map) *V {
 }
 
 func (p *Provider) Rewrap(ctx context.Context, req *connect.Request[kaspb.RewrapRequest]) (*connect.Response[kaspb.RewrapResponse], error) {
+	p = p.forRequest()
 	in := req.Msg
 	if p.Logger.Audit.CatalogReads().Counts() {
 		// Until the policies are read, this may be a catalog read.
@@ -833,6 +842,11 @@ func (p *Provider) verifyRewrapRequests(ctx context.Context, req *kaspb.Unsigned
 
 		var dek ocrypto.ProtectedKey
 		var err error
+		if keyType := kao.GetKeyAccessObject().GetKeyType(); !p.allowsKeyType(keyType) {
+			p.Logger.WarnContext(ctx, "key access object type not in allowed_algorithms", slog.String("key_type", keyType))
+			failedKAORewrap(results, kao, err400(errWordAlgorithmNotAllowed))
+			continue
+		}
 		switch kao.GetKeyAccessObject().GetKeyType() {
 		case "ec-wrapped":
 

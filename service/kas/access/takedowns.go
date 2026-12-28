@@ -33,6 +33,7 @@ const (
 	errWordTakedownsUnavailable  = "takedowns_unavailable"
 	errWordLicensedPlaybackOnly  = "licensed_playback_only"
 	errWordNoDataAttributes      = "no_data_attributes"
+	errWordAlgorithmNotAllowed   = "algorithm_not_allowed"
 	takedownStaleMessage         = "takedown list stale"
 	takedownRefreshFailedMessage = "takedown list refresh failed"
 	takedownUnreadableMessage    = "takedowns with an unreadable scope or bindings cover the whole policy uuid"
