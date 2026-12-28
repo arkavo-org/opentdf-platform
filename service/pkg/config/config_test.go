@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/opentdf/platform/service/logger/audit"
@@ -109,6 +110,21 @@ func TestConfig_AddOnConfigChangeHook(t *testing.T) {
 	err := config.onConfigChangeHooks[0](ServicesMap{})
 	require.NoError(t, err)
 	assert.True(t, hookCalled)
+}
+
+// The ignored setting may change its type while the platform runs.
+func TestConfig_ReloadIgnoresTheOldEntitlementsSettingsType(t *testing.T) {
+	loader := newMockLoader()
+	var value any
+	loader.getConfigKeysFn = func() ([]string, error) { return []string{"logger.catalog_reads.omit_entitlements_for"}, nil }
+	loader.getFn = func(string) (any, error) { return value, nil }
+	config := &Config{reloadMux: &sync.Mutex{}}
+	config.AddLoader(loader)
+	for _, value = range []any{[]any{"client:arks-media"}, "x", map[string]any{"a": 1}, true, nil, []any{""}} {
+		err := config.Reload(t.Context())
+		require.NotErrorIs(t, err, ErrUnmarshallingConfig, "%v", value)
+		assert.Equal(t, value, config.Logger.CatalogReads.OmitEntitlementsFor)
+	}
 }
 
 func TestConfig_Watch(t *testing.T) {

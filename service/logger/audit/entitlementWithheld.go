@@ -12,11 +12,12 @@ type EntitlementWithheldEventParams struct {
 	// Constraint names the constraint, e.g. publishing_status.
 	Constraint string
 	// Subject is the withheld subject's sub.
-	Subject      string
-	Reason       string
-	Since        string
-	ReportID     string
-	WithheldFQNs []string
+	Subject  string
+	Reason   string
+	Since    string
+	ReportID string
+	// WithheldCount is how many grants. Which ones is what the subject holds.
+	WithheldCount int
 }
 
 // CreateEntitlementWithheldEvent builds the event for a withholding. It is a
@@ -25,10 +26,6 @@ type EntitlementWithheldEventParams struct {
 func CreateEntitlementWithheldEvent(ctx context.Context, p EntitlementWithheldEventParams) (*EventObject, error) {
 	auditDataFromContext := GetAuditDataFromContext(ctx)
 
-	fqns := p.WithheldFQNs
-	if fqns == nil {
-		fqns = []string{}
-	}
 	return &EventObject{
 		Object: auditEventObject{
 			ID:   p.Subject + "-" + p.Constraint,
@@ -44,11 +41,11 @@ func CreateEntitlementWithheldEvent(ctx context.Context, p EntitlementWithheldEv
 			Attributes: []any{},
 		},
 		EventMetaData: auditEventMetadata{
-			"constraint":    p.Constraint,
-			"reason":        p.Reason,
-			"since":         p.Since,
-			"report_id":     p.ReportID,
-			"withheld_fqns": fqns,
+			"constraint":     p.Constraint,
+			"reason":         p.Reason,
+			"since":          p.Since,
+			"report_id":      p.ReportID,
+			"withheld_count": p.WithheldCount,
 		},
 		ClientInfo: eventClientInfo{
 			Platform:  "entityresolution.composite",

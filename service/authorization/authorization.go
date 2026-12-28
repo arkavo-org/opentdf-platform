@@ -339,7 +339,7 @@ func (as *AuthorizationService) GetEntitlements(ctx context.Context, req *connec
 	// call ERS on all entities
 	ersResp, err := as.sdk.EntityResoution.ResolveEntities(ctx, &entityresolution.ResolveEntitiesRequest{Entities: req.Msg.GetEntities()})
 	if err != nil {
-		as.logger.ErrorContext(ctx, "error calling ERS to resolve entities", slog.Any("entities", req.Msg.GetEntities()))
+		as.logger.ErrorContext(ctx, "error calling ERS to resolve entities", slog.Int("entities_count", len(req.Msg.GetEntities())))
 		return nil, err
 	}
 
@@ -367,19 +367,20 @@ func (as *AuthorizationService) GetEntitlements(ctx context.Context, req *connec
 
 	// I am not sure how we would end up with multiple results but lets return an empty entitlement set for now
 	if len(results) > 1 {
-		as.logger.WarnContext(ctx, "multiple entitlement results", slog.Any("results", results))
+		as.logger.WarnContext(ctx, "multiple entitlement results", slog.Int("results_count", len(results)))
 		return resp, nil
 	}
 
 	// If we get no expressions then we assume that the entity is not entitled to anything
 	if len(results[0].Expressions) == 0 {
-		as.logger.WarnContext(ctx, "no entitlement expressions", slog.Any("results", results))
+		as.logger.WarnContext(ctx, "no entitlement expressions")
 		return resp, nil
 	}
 
-	resultsEntitlements, entitlementsMapOk := results[0].Expressions[0].Value.(map[string]interface{})
+	value := results[0].Expressions[0].Value
+	resultsEntitlements, entitlementsMapOk := value.(map[string]interface{})
 	if !entitlementsMapOk {
-		as.logger.ErrorContext(ctx, "entitlements is not a map[string]interface", slog.Any("value", resultsEntitlements))
+		as.logger.ErrorContext(ctx, "entitlements is not a map[string]interface", slog.String("type", fmt.Sprintf("%T", value)))
 		return resp, nil
 	}
 	as.logger.DebugContext(ctx, "rego results", slog.Any("results", results))
@@ -392,7 +393,11 @@ func (as *AuthorizationService) GetEntitlements(ctx context.Context, req *connec
 		// Check to maksure if the value is a list. Good validation if someone customizes the rego policy
 		entityEntitlements, valueListOk := resultsEntitlements[entityID].([]interface{})
 		if !valueListOk {
-			as.logger.ErrorContext(ctx, "entitlements is not a map[string]interface", slog.Any("value", resultsEntitlements))
+			as.logger.ErrorContext(
+				ctx, "an entity's entitlements are missing or not a list",
+				slog.String("entity_id", entityID),
+				slog.String("type", fmt.Sprintf("%T", resultsEntitlements[entityID])),
+			)
 			return resp, nil
 		}
 
@@ -811,7 +816,7 @@ func getComprehensiveHierarchy(attributesMap map[string]*policy.Attribute, avf *
 	}
 	attrDef := attributesMap[entitlement]
 	if attrDef == nil {
-		as.logger.Warn("no attribute definition found for entity", slog.String("fqn", entitlement))
+		as.logger.Warn("no attribute definition found for an entitlement of the entity")
 		return entitlements
 	}
 	if attrDef.GetRule() == policy.AttributeRuleTypeEnum_ATTRIBUTE_RULE_TYPE_ENUM_HIERARCHY {

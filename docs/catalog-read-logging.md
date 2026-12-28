@@ -31,13 +31,20 @@ earlier versions is ignored, and one line at startup says so.
 
 ## What a decision line says
 
-Every decision line, permitted or refused, whoever asked, names the account, the
-resource with its attributes, the result and how each rule came out. It does not
-list the caller's entitlements. A refusal names the attribute values that were
-missing.
+No decision line, permitted or refused, whoever asked, lists what the person holds.
+
+- **Version 2** lines name the account a verified token named, or
+  `unverified:<entity ID>`, the resource with its attributes, the result and how
+  each rule came out. A refusal names the attribute values that were missing. When
+  only some rules failed, the others show what the person met.
+- **Version 1** lines name the entity chain and its entities by their IDs, the
+  attributes asked about and the result.
+- When a creator's publishing is withheld, the line says why and how many grants
+  were withheld, not which.
+- `device rules dropped grants` says how many grants were dropped, not which.
 
 **Do not run production at `DEBUG` or `TRACE`:** those levels still write
-entitlements to the log.
+what people hold to the log.
 
 ## Which requests are counted
 
@@ -141,7 +148,8 @@ written as `catalog reads` lines:
 
 ## Consequences for operators
 
-- With all settings off, three things still differ from earlier versions:
+- With all settings off, these things still differ from earlier versions:
+  - decision lines say less, as described above;
   - the line `no DPoP key provided` is written at `DEBUG`;
   - the `catalog read logging` line is written at startup;
   - the lines of the version 2 entity resolvers (Keycloak, multi-strategy and

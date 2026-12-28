@@ -278,6 +278,9 @@ func (c *Config) Reload(ctx context.Context) error {
 			}
 		}
 
+		// An ignored setting of any type: the value it had would fix its type.
+		c.Logger.CatalogReads.OmitEntitlementsFor = nil
+
 		// Unmarshal the merged configuration into the main config struct `c`
 		// so it's available for the next iteration of the dependency loop.
 		if err := orderedViper.Unmarshal(c); err != nil {

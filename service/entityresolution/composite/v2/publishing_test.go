@@ -245,7 +245,8 @@ func TestPublishing_LogsWithoutSecret(t *testing.T) {
 			rec := logRecord(t, buf, publishingWithheldMsg)
 			assert.Equal(t, creatorSub, rec["sub"])
 			assert.Equal(t, tc.reason, rec["reason"])
-			assert.Equal(t, []any{publishValue}, rec["withheld"])
+			assert.InDelta(t, 1, rec["withheld_count"], 0)
+			assert.NotContains(t, rec, "withheld")
 			assert.Contains(t, rawAudit, "entitlementWithheld-publishing_status")
 			for _, out := range []string{buf.String(), rawAudit, svc.cfg.LogValue().String(), fmt.Sprintf("%+v %#v", svc.cfg, svc.cfg)} {
 				assert.NotContains(t, out, secret)
@@ -342,7 +343,8 @@ func TestPublishing_AuditEventOnWithhold(t *testing.T) {
 	assert.Equal(t, publishingstatus.ReasonSuspended, meta["reason"])
 	assert.Equal(t, "r1", meta["report_id"])
 	assert.Equal(t, "publishing_status", meta["constraint"])
-	assert.Equal(t, []any{publishValue}, meta["withheld_fqns"])
+	assert.InDelta(t, 1, meta["withheld_count"], 0)
+	assert.NotContains(t, fmt.Sprint(withheld[0]), publishValue)
 	assert.NotContains(t, meta, "cause")
 	assert.Equal(t, creatorSub, field(t, withheld[0], "actor")["id"])
 

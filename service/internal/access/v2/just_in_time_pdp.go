@@ -194,7 +194,7 @@ func (p *JustInTimePDP) GetDecision(
 	case *authzV2.EntityIdentifier_RegisteredResourceValueFqn:
 		regResValueFQN := strings.ToLower(entityIdentifier.GetRegisteredResourceValueFqn())
 		// Registered resources do not have entity representations, so only one decision is made
-		decision, _, err := p.pdp.GetDecisionRegisteredResource(ctx, regResValueFQN, action, resources)
+		decision, err := p.pdp.GetDecisionRegisteredResource(ctx, regResValueFQN, action, resources)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get decision for registered resource value FQN [%s]: %w", regResValueFQN, err)
 		}
@@ -535,7 +535,7 @@ func (p *JustInTimePDP) resolveEntitiesFromRequestToken(
 // narrowEntityEntitlements removes from each entity's entitlements the value
 // FQNs the rules do not let it keep given the devices of its chain, none
 // included: a requirement drops what it guards when no device meets it. What
-// is dropped is logged at Info, per entity.
+// is dropped is logged per entity (see logDroppedGrants).
 func narrowEntityEntitlements(
 	ctx context.Context,
 	l *logger.Logger,
