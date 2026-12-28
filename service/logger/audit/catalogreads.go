@@ -21,9 +21,9 @@ type CatalogReadsConfig struct {
 	// LogRefusals writes refused catalog reads in full again, with the
 	// account. It affects privacy: for the length of an investigation.
 	LogRefusals bool `mapstructure:"log_refusals" json:"log_refusals"`
-	// OmitEntitlementsFor are the callers whose permitted decisions are
-	// logged without the list of what the person holds.
-	OmitEntitlementsFor []string `mapstructure:"omit_entitlements_for" json:"omit_entitlements_for"`
+	// OmitEntitlementsFor no longer does anything: no decision line lists what
+	// the person holds. It is read, whatever it holds, to say so at startup.
+	OmitEntitlementsFor any `mapstructure:"omit_entitlements_for" json:"omit_entitlements_for,omitempty"`
 }
 
 var (
@@ -51,7 +51,7 @@ func NewCatalogReads(cfg CatalogReadsConfig, logger *slog.Logger) (*CatalogReads
 		return nil, errNothingToRefuse
 	case len(cfg.Clients) > 0 && !cfg.Count:
 		return nil, errClientsNoCount
-	case slices.Contains(cfg.Clients, "") || slices.Contains(cfg.OmitEntitlementsFor, ""):
+	case slices.Contains(cfg.Clients, ""):
 		return nil, errEmptyClient
 	}
 	r := &CatalogReads{cfg: cfg}
@@ -89,12 +89,6 @@ func (r *CatalogReads) AskedBy(caller, action string) bool {
 
 // LogsRefusals reports whether refused catalog reads are written in full.
 func (r *CatalogReads) LogsRefusals() bool { return r.Counts() && r.cfg.LogRefusals }
-
-// OmitsEntitlements reports whether caller's permitted decisions are logged
-// without the person's entitlements.
-func (r *CatalogReads) OmitsEntitlements(caller string) bool {
-	return r != nil && slices.Contains(r.cfg.OmitEntitlementsFor, caller)
-}
 
 // Record counts one read.
 func (r *CatalogReads) Record(read readcount.Read) {

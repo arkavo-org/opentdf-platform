@@ -122,7 +122,6 @@ func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.S
 	attrs := []slog.Attr{
 		slog.String("sub", sub),
 		slog.String("reason", denial.Reason),
-		slog.Any("withheld", withheld),
 		slog.String("since", denial.Since),
 		slog.String("report_id", denial.ReportID),
 	}
@@ -138,6 +137,7 @@ func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.S
 		level = slog.LevelError
 	}
 	s.logger.LogAttrs(ctx, level, publishingWithheldMsg, attrs...)
+	s.logger.DebugContext(ctx, "composite: the withheld publishing grants", slog.Any("withheld", withheld))
 	// The client already denies an empty sub without calling arks; the audit
 	// event just needs a non-empty subject.
 	auditSub := sub
@@ -145,12 +145,11 @@ func (s *Service) withholdSuspendedPublishing(ctx context.Context, subj source.S
 		auditSub = "(none)"
 	}
 	s.logger.Audit.EntitlementWithheld(ctx, audit.EntitlementWithheldEventParams{
-		Constraint:   publishingConstraint,
-		Subject:      auditSub,
-		Reason:       denial.Reason,
-		Since:        denial.Since,
-		ReportID:     denial.ReportID,
-		WithheldFQNs: withheld,
+		Constraint: publishingConstraint,
+		Subject:    auditSub,
+		Reason:     denial.Reason,
+		Since:      denial.Since,
+		ReportID:   denial.ReportID,
 	})
 
 	return withoutPublishing(grants)

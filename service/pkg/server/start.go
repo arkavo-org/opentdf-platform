@@ -381,8 +381,10 @@ func newPlatformLogger(cfg *config.Config) (*logger.Logger, func(), error) {
 		slog.Bool("count", settings.Count),
 		slog.Any("clients", settings.Clients),
 		slog.Bool("log_refusals", settings.LogRefusals),
-		slog.Any("omit_entitlements_for", settings.OmitEntitlementsFor),
 	)
+	if settings.OmitEntitlementsFor != nil {
+		log.Info("logger.catalog_reads.omit_entitlements_for is no longer used: no decision line lists entitlements")
+	}
 	return log, reads.Start(), nil
 }
 

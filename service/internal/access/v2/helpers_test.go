@@ -1112,6 +1112,32 @@ func Test_applyObligationsAndConsolidate(t *testing.T) {
 	}
 }
 
+// Only what was denied has a reason in the audit records.
+func Test_applyObligationsAndConsolidate_AuditDenyReason(t *testing.T) {
+	const reason = "denied"
+	decision := &Decision{Results: []ResourceDecision{
+		{ResourceID: "permitted", Entitled: true, DenyReason: reason},
+		{ResourceID: "obligation unmet", Entitled: true, DenyReason: reason},
+		{ResourceID: "not entitled", DenyReason: reason},
+		{ResourceID: "permitted too", Entitled: true, DenyReason: reason},
+	}}
+	_, records, err := applyObligationsAndConsolidate(nil, decision, obligations.ObligationPolicyDecision{
+		RequiredObligationValueFQNs: []string{testObligation1FQN},
+		PerResourceDecisions: []obligations.PerResourceDecision{
+			mkPerResourceDecision(true),
+			mkPerResourceDecision(false, testObligation1FQN),
+			mkPerResourceDecision(true),
+			mkPerResourceDecision(true),
+		},
+	})
+	require.NoError(t, err)
+	got := make(map[string]string, len(records))
+	for _, r := range records {
+		got[r.ResourceID] = r.DenyReason
+	}
+	assert.Equal(t, map[string]string{"permitted": "", "obligation unmet": reason, "not entitled": reason, "permitted too": ""}, got)
+}
+
 func Test_getResourceDecisionableAttributes(t *testing.T) {
 	ctx := t.Context()
 	logger := logger.CreateTestLogger()

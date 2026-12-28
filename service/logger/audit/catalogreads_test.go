@@ -19,12 +19,10 @@ func TestCatalogReadsAreOffByDefault(t *testing.T) {
 	assert.False(t, r.Counts())
 	assert.False(t, r.AskedBy("client:catalog-node", "read"))
 	assert.False(t, r.LogsRefusals())
-	assert.False(t, r.OmitsEntitlements("client:arks-media"))
 
 	var none *CatalogReads
 	assert.False(t, none.Counts())
 	assert.False(t, none.AskedBy("client:catalog-node", "read"))
-	assert.False(t, none.OmitsEntitlements("client:arks-media"))
 	none.Start()()
 	none.Flush()
 }
@@ -45,7 +43,6 @@ func TestCatalogReadsConfigMistakesAreErrors(t *testing.T) {
 		"empty client":           {Count: true, Clients: []string{""}},
 		"refusals without count": {LogRefusals: true, Clients: []string{"client:catalog-node"}},
 		"clients without count":  {Clients: []string{"client:catalog-node"}},
-		"empty omit client":      {OmitEntitlementsFor: []string{""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := NewCatalogReads(cfg, slog.New(slog.DiscardHandler))

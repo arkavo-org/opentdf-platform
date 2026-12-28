@@ -508,11 +508,11 @@ func TestGetDecision(t *testing.T) {
 	params := GetDecisionEventParams{
 		Decision: GetDecisionResultPermit,
 		EntityChainEntitlements: []EntityChainEntitlement{
-			{EntityID: "test-entity-id", EntityCatagory: authorization.Entity_CATEGORY_ENVIRONMENT.String(), AttributeValueReferences: []string{"test-attribute-value-reference"}},
+			{EntityID: "test-entity-id", EntityCatagory: authorization.Entity_CATEGORY_ENVIRONMENT.String()},
 		},
 		EntityChainID: "test-entity-chain-id",
 		EntityDecisions: []EntityDecision{
-			{EntityID: "test-entity-id", Decision: GetDecisionResultPermit.String(), Entitlements: []string{"test-entitlement"}},
+			{EntityID: "test-entity-id", Decision: GetDecisionResultPermit.String()},
 		},
 		ResourceAttributeID: "test-resource-attribute-id",
 		FQNs:                []string{"test-fqn"},
@@ -542,8 +542,7 @@ func TestGetDecision(t *testing.T) {
 					"attributes": [
 						{
 							"entityId": "%s",
-							"entityCategory": "%s",
-							"attributeValueReferences": %q
+							"entityCategory": "%s"
 						}
 					]
 				},
@@ -551,8 +550,7 @@ func TestGetDecision(t *testing.T) {
 					"entities": [
 						{
 							"id": "%s",
-							"decision": "%s",
-							"entitlements": %q
+							"decision": "%s"
 						}
 					]
 				},
@@ -574,10 +572,8 @@ func TestGetDecision(t *testing.T) {
 		params.EntityChainID,
 		params.EntityChainEntitlements[0].EntityID,
 		params.EntityChainEntitlements[0].EntityCatagory,
-		params.EntityChainEntitlements[0].AttributeValueReferences,
 		params.EntityDecisions[0].EntityID,
 		params.EntityDecisions[0].Decision,
-		params.EntityDecisions[0].Entitlements,
 		TestUserAgent,
 		TestRequestIP,
 		TestRequestID,

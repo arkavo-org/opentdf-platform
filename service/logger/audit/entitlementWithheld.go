@@ -6,17 +6,17 @@ import (
 )
 
 // EntitlementWithheldEventParams describes a constraint that removed grants
-// from a subject. The constraint's cause text is deliberately absent: it can
+// from a subject. Which grants, and how many, is what the subject holds, so it
+// is absent. The constraint's cause text is absent too: it can
 // carry upstream error detail, and belongs in the service log only.
 type EntitlementWithheldEventParams struct {
 	// Constraint names the constraint, e.g. publishing_status.
 	Constraint string
 	// Subject is the withheld subject's sub.
-	Subject      string
-	Reason       string
-	Since        string
-	ReportID     string
-	WithheldFQNs []string
+	Subject  string
+	Reason   string
+	Since    string
+	ReportID string
 }
 
 // CreateEntitlementWithheldEvent builds the event for a withholding. It is a
@@ -25,10 +25,6 @@ type EntitlementWithheldEventParams struct {
 func CreateEntitlementWithheldEvent(ctx context.Context, p EntitlementWithheldEventParams) (*EventObject, error) {
 	auditDataFromContext := GetAuditDataFromContext(ctx)
 
-	fqns := p.WithheldFQNs
-	if fqns == nil {
-		fqns = []string{}
-	}
 	return &EventObject{
 		Object: auditEventObject{
 			ID:   p.Subject + "-" + p.Constraint,
@@ -44,11 +40,10 @@ func CreateEntitlementWithheldEvent(ctx context.Context, p EntitlementWithheldEv
 			Attributes: []any{},
 		},
 		EventMetaData: auditEventMetadata{
-			"constraint":    p.Constraint,
-			"reason":        p.Reason,
-			"since":         p.Since,
-			"report_id":     p.ReportID,
-			"withheld_fqns": fqns,
+			"constraint": p.Constraint,
+			"reason":     p.Reason,
+			"since":      p.Since,
+			"report_id":  p.ReportID,
 		},
 		ClientInfo: eventClientInfo{
 			Platform:  "entityresolution.composite",

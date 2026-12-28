@@ -13,20 +13,18 @@ func TestCreateGetDecisionEventHappyPathSuccess(t *testing.T) {
 		Decision: GetDecisionResultPermit,
 		EntityChainEntitlements: []EntityChainEntitlement{
 			{
-				EntityID:                 "test-entity-id",
-				EntityCatagory:           authorization.Entity_CATEGORY_ENVIRONMENT.String(),
-				AttributeValueReferences: []string{"test-attribute-value-reference"},
+				EntityID:       "test-entity-id",
+				EntityCatagory: authorization.Entity_CATEGORY_ENVIRONMENT.String(),
 			},
 			{
-				EntityID:                 "test-entity-id-2",
-				EntityCatagory:           authorization.Entity_CATEGORY_SUBJECT.String(),
-				AttributeValueReferences: []string{"test-attribute-value-reference-2"},
+				EntityID:       "test-entity-id-2",
+				EntityCatagory: authorization.Entity_CATEGORY_SUBJECT.String(),
 			},
 		},
 		EntityChainID: "test-entity-chain-id",
 		EntityDecisions: []EntityDecision{
-			{EntityID: "test-entity-id", Decision: GetDecisionResultPermit.String(), Entitlements: []string{"test-entitlement"}},
-			{EntityID: "test-entity-id-2", Decision: GetDecisionResultPermit.String(), Entitlements: []string{"test-entitlement-2"}},
+			{EntityID: "test-entity-id", Decision: GetDecisionResultPermit.String()},
+			{EntityID: "test-entity-id-2", Decision: GetDecisionResultPermit.String()},
 		},
 		ResourceAttributeID: "test-resource-attribute-id",
 		FQNs:                []string{"test-fqn"},
@@ -88,19 +86,17 @@ func TestCreateGetDecisionEventHappyPathSuccess(t *testing.T) {
 func TestBuildActorAttributes(t *testing.T) {
 	entitlements := []EntityChainEntitlement{
 		{
-			EntityID:                 "test-entity-id",
-			EntityCatagory:           authorization.Entity_CATEGORY_ENVIRONMENT.String(),
-			AttributeValueReferences: []string{"test-attribute-value-reference"},
+			EntityID:       "test-entity-id",
+			EntityCatagory: authorization.Entity_CATEGORY_ENVIRONMENT.String(),
 		},
 		{
-			EntityID:                 "test-entity-id-2",
-			EntityCatagory:           authorization.Entity_CATEGORY_SUBJECT.String(),
-			AttributeValueReferences: []string{"test-attribute-value-reference-2"},
+			EntityID:       "test-entity-id-2",
+			EntityCatagory: authorization.Entity_CATEGORY_SUBJECT.String(),
 		},
 	}
 
 	actual := buildActorAttributes(entitlements)
-	expectedMarshal := "[{\"entityId\":\"test-entity-id\",\"entityCategory\":\"CATEGORY_ENVIRONMENT\",\"attributeValueReferences\":[\"test-attribute-value-reference\"]},{\"entityId\":\"test-entity-id-2\",\"entityCategory\":\"CATEGORY_SUBJECT\",\"attributeValueReferences\":[\"test-attribute-value-reference-2\"]}]"
+	expectedMarshal := "[{\"entityId\":\"test-entity-id\",\"entityCategory\":\"CATEGORY_ENVIRONMENT\"},{\"entityId\":\"test-entity-id-2\",\"entityCategory\":\"CATEGORY_SUBJECT\"}]"
 	actualMarshal, err := json.Marshal(actual)
 	if err != nil {
 		t.Fatalf("error marshalling actor attributes: %v", err)
@@ -113,8 +109,8 @@ func TestBuildActorAttributes(t *testing.T) {
 
 func TestBuildEventMetadata(t *testing.T) {
 	entityDecisions := []EntityDecision{
-		{EntityID: "test-entity-id", Decision: GetDecisionResultPermit.String(), Entitlements: []string{"test-entitlement"}},
-		{EntityID: "test-entity-id-2", Decision: GetDecisionResultPermit.String(), Entitlements: []string{"test-entitlement-2"}},
+		{EntityID: "test-entity-id", Decision: GetDecisionResultPermit.String()},
+		{EntityID: "test-entity-id-2", Decision: GetDecisionResultPermit.String()},
 	}
 
 	actual := buildEventMetadata(entityDecisions)
@@ -123,14 +119,12 @@ func TestBuildEventMetadata(t *testing.T) {
 	expected := auditEventMetadata{
 		"entities": []map[string]any{
 			{
-				"id":           "test-entity-id",
-				"decision":     "permit",
-				"entitlements": []string{"test-entitlement"},
+				"id":       "test-entity-id",
+				"decision": "permit",
 			},
 			{
-				"id":           "test-entity-id-2",
-				"decision":     "permit",
-				"entitlements": []string{"test-entitlement-2"},
+				"id":       "test-entity-id-2",
+				"decision": "permit",
 			},
 		},
 	}

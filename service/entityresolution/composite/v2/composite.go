@@ -555,13 +555,28 @@ func (s *Service) resolveSubject(ctx context.Context, subj source.Subject, q sou
 // does. A repeated FQN merges its actions and keeps its first source and its
 // earliest expiry, so no action outlives a grant that carried it.
 func (s *Service) mergeGrants(ctx context.Context, merged map[string]*sealedGrant, cs configuredSource, grants []source.Grant, now, evExp time.Time) {
+	var warned []string
 	for _, g := range grants {
 		if len(g.Actions) == 0 {
 			g.Actions = cs.cap.actions
 		}
 		if !cs.cap.allows(g) {
-			s.logger.WarnContext(
-				ctx, "composite: dropped a grant outside its capability",
+			// One line for each definition: which values, and how many, is
+			// what the subject holds.
+			var definition string
+			if fqn, ok := source.ParseFQN(g.FQN); ok {
+				definition = fqn.DefinitionFQN()
+			}
+			if !slices.Contains(warned, definition) {
+				warned = append(warned, definition)
+				s.logger.WarnContext(
+					ctx, "composite: dropped a grant outside its capability",
+					slog.String("source_id", cs.id),
+					slog.String("definition", definition),
+				)
+			}
+			s.logger.DebugContext(
+				ctx, "composite: the dropped grant",
 				slog.String("source_id", cs.id),
 				slog.String("fqn", g.FQN),
 				slog.Any("actions", g.Actions),

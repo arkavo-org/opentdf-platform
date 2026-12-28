@@ -492,18 +492,28 @@ func droppedRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
 	for sc := bufio.NewScanner(buf); sc.Scan(); {
 		var rec map[string]any
 		require.NoError(t, json.Unmarshal(sc.Bytes(), &rec))
-		if rec["msg"] == droppedMsg {
+		switch rec["msg"] {
+		case droppedMsg:
 			assert.Equal(t, "INFO", rec["level"])
+			assert.NotContains(t, sc.Text(), "/value/")
+			for k := range rec {
+				assert.Contains(t, []string{"time", "level", "msg", "entity_id", "action", "dropped_reasons", "devices_count"}, k)
+			}
 			out = append(out, rec)
+		case "grants the device rules dropped":
+			// Follows its Info line.
+			assert.Equal(t, "DEBUG", rec["level"])
+			require.NotEmpty(t, out)
+			out[len(out)-1]["dropped"] = rec["dropped"]
 		}
 	}
 	buf.Reset()
 	return out
 }
 
-// Every grant the device rules drop is logged at Info, with the entity and
-// why (see chaindevice.Rules.Why), on both routes; nothing is logged when
-// nothing is dropped.
+// That the device rules drop grants is logged at Info, with the entity and why
+// (see chaindevice.Rules.Why), and which ones only at Debug, on both routes;
+// nothing is logged when nothing is dropped.
 func TestJustInTimePDP_LogsDroppedGrants(t *testing.T) {
 	publishFQN := createAttrValueFQN(testBaseNamespace, "capability", "publish")
 	campaignFQN := createAttrValueFQN(testBaseNamespace, "campaign", "13167240")
@@ -511,7 +521,7 @@ func TestJustInTimePDP_LogsDroppedGrants(t *testing.T) {
 	unbound := chaindevice.Device{Class: chaindevice.ClassAttested, Verified: true}
 	buf := &bytes.Buffer{}
 	bufLog := &logger.Logger{
-		Logger: slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Logger: slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Audit:  logger.CreateTestLogger().Audit,
 	}
 	pdp, ers := creatorPDP(t, bufLog, publishFQN, campaignFQN, publishRule(publishFQN))
@@ -532,6 +542,7 @@ func TestJustInTimePDP_LogsDroppedGrants(t *testing.T) {
 		recs := droppedRecords(t, buf)
 		require.Len(t, recs, 1, "GetDecision")
 		assert.Equal(t, "person", recs[0]["entity_id"])
+		assert.Equal(t, []any{chaindevice.WhyRequirement}, recs[0]["dropped_reasons"])
 		assert.Equal(t, map[string]any{publishFQN: chaindevice.WhyRequirement}, recs[0]["dropped"])
 		assert.InDelta(t, 0, recs[0]["devices_count"], 0)
 
@@ -539,6 +550,7 @@ func TestJustInTimePDP_LogsDroppedGrants(t *testing.T) {
 		recs = droppedRecords(t, buf)
 		require.Len(t, recs, 1, "GetEntitlements")
 		assert.Equal(t, "person", recs[0]["entity_id"])
+		assert.Equal(t, []any{chaindevice.WhyRequirement}, recs[0]["dropped_reasons"])
 		assert.Equal(t, map[string]any{publishFQN: chaindevice.WhyRequirement}, recs[0]["dropped"])
 	})
 	t.Run("an unbound device", func(t *testing.T) {
@@ -546,11 +558,20 @@ func TestJustInTimePDP_LogsDroppedGrants(t *testing.T) {
 		entitlements(t, id)
 		recs := droppedRecords(t, buf)
 		require.Len(t, recs, 1)
+		assert.Equal(t, []any{chaindevice.WhyUnboundDevice}, recs[0]["dropped_reasons"])
 		assert.Equal(t, map[string]any{
 			publishFQN:  chaindevice.WhyUnboundDevice,
 			campaignFQN: chaindevice.WhyUnboundDevice,
 		}, recs[0]["dropped"])
 		assert.InDelta(t, 2, recs[0]["devices_count"], 0)
+	})
+	t.Run("each reason once, sorted", func(t *testing.T) {
+		logDroppedGrants(t.Context(), bufLog.With("entity_id", "person").Logger, map[string]string{
+			"a": chaindevice.WhyRequirement, "b": chaindevice.WhyCap, "c": chaindevice.WhyRequirement, "d": chaindevice.WhyCap,
+		}, 1)
+		recs := droppedRecords(t, buf)
+		require.Len(t, recs, 1)
+		assert.Equal(t, []any{chaindevice.WhyCap, chaindevice.WhyRequirement}, recs[0]["dropped_reasons"])
 	})
 	t.Run("nothing dropped", func(t *testing.T) {
 		id := personChain(t, ers, attested)

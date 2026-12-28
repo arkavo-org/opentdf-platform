@@ -77,6 +77,7 @@ func TestTokenRoute_SourceCannotGrantOutsideCapability(t *testing.T) {
 		Outcome: source.OutcomeComplete,
 		Grants: []source.Grant{
 			{FQN: "https://patreon.arkavo.com/attr/campaign/value/1"}, // another source's definition
+			{FQN: "https://patreon.arkavo.com/attr/campaign/value/2"},
 			{FQN: exampleValue, Actions: []string{"read", "publish"}}, // an action it may not grant
 			{FQN: "not an fqn"},                                           // not a value FQN
 			{FQN: "https://example.com/attr/a/value/kept"},                // its own
@@ -89,10 +90,17 @@ func TestTokenRoute_SourceCannotGrantOutsideCapability(t *testing.T) {
 	ev := tokenEvidence(t, svc, signCWT(t, creatorClaims(time.Now().Add(time.Hour))))
 
 	assert.ElementsMatch(t, []string{"https://example.com/attr/a/value/kept", "https://example.com/attr/a/value/upper"}, grantFQNs(ev))
-	logs := buf.String()
-	assert.Contains(t, logs, `"source_id":"rogue"`)
-	assert.Contains(t, logs, "https://patreon.arkavo.com/attr/campaign/value/1")
-	assert.Equal(t, 3, strings.Count(logs, "outside its capability"), logs)
+	// At Warn one line for each definition, at Debug one for each grant.
+	said := infoLines(t, buf)
+	assert.Equal(t, 3, strings.Count(said, "outside its capability"), said)
+	for _, def := range []string{"https://patreon.arkavo.com/attr/campaign", exampleDef, ""} {
+		assert.Equal(t, 1, strings.Count(said, `"level":"WARN","msg":"composite: dropped a grant outside its capability","source_id":"rogue","definition":"`+def+`"}`), said)
+	}
+	assert.NotContains(t, said, "/value/")
+	assert.NotContains(t, said, "not an fqn")
+	for _, fqn := range []string{"https://patreon.arkavo.com/attr/campaign/value/1", "https://patreon.arkavo.com/attr/campaign/value/2", exampleValue, "not an fqn"} {
+		assert.Contains(t, buf.String(), `"fqn":"`+fqn+`"`)
+	}
 }
 
 func TestTokenRoute_SlowSourceIsUnavailable(t *testing.T) {

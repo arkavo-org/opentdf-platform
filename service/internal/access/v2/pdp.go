@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -246,18 +247,18 @@ func (p *PolicyDecisionPoint) GetDecisionRegisteredResource(
 	entityRegisteredResourceValueFQN string,
 	action *policy.Action,
 	resources []*authz.Resource,
-) (*Decision, map[string][]*policy.Action, error) {
+) (*Decision, error) {
 	l := p.logger.With("entity_registered_resource_value_fqn", entityRegisteredResourceValueFQN)
 	l = l.With("action", action.GetName())
 	l.DebugContext(ctx, "getting decision", slog.Int("resources_count", len(resources)))
 
 	if err := validateGetDecisionRegisteredResource(entityRegisteredResourceValueFQN, action, resources, p.namespacedPolicy); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	entityRegisteredResourceValue, ok := p.allRegisteredResourceValuesByFQN[entityRegisteredResourceValueFQN]
 	if !ok {
-		return nil, nil, fmt.Errorf("registered resource value FQN not found in memory [%s]: %w", entityRegisteredResourceValueFQN, ErrInvalidResource)
+		return nil, fmt.Errorf("registered resource value FQN not found in memory [%s]: %w", entityRegisteredResourceValueFQN, ErrInvalidResource)
 	}
 
 	// Filter all attributes down to only those that relevant to the entitlement decisioning of these specific resources
@@ -271,7 +272,7 @@ func (p *PolicyDecisionPoint) GetDecisionRegisteredResource(
 		p.allowDirectEntitlements,
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("error getting decisionable attributes: %w", err)
+		return nil, fmt.Errorf("error getting decisionable attributes: %w", err)
 	}
 	l.DebugContext(ctx, "filtered to only entitlements relevant to decisioning", slog.Int("decisionable_attribute_values_count", len(decisionableAttributes)))
 
@@ -321,7 +322,7 @@ func (p *PolicyDecisionPoint) GetDecisionRegisteredResource(
 	for idx, resource := range resources {
 		resourceDecision, err := getResourceDecision(ctx, l, decisionableAttributes, p.allRegisteredResourceValuesByFQN, entitledFQNsToActions, action, resource, p.namespacedPolicy)
 		if err != nil || resourceDecision == nil {
-			return nil, nil, fmt.Errorf("error evaluating a decision on resource [%v]: %w", resource, err)
+			return nil, fmt.Errorf("error evaluating a decision on resource [%v]: %w", resource, err)
 		}
 		if !resourceDecision.Entitled {
 			decision.AllPermitted = false
@@ -337,7 +338,7 @@ func (p *PolicyDecisionPoint) GetDecisionRegisteredResource(
 		decision.Results[idx] = *resourceDecision
 	}
 
-	return decision, entitledFQNsToActions, nil
+	return decision, nil
 }
 
 func (p *PolicyDecisionPoint) GetEntitlements(
@@ -625,18 +626,20 @@ func narrowGrants[V any](grants map[string]V, rules *chaindevice.Rules, devices 
 	return dropped
 }
 
-// logDroppedGrants logs at Info the grants the device rules dropped, by value
-// FQN with why, when there are any, so a denial a device rule caused can be
-// told from one policy caused. l names the entity.
+// logDroppedGrants logs at Info that the device rules dropped grants and why,
+// when they did, so a denial a device rule caused can be told from one policy
+// caused. Which grants, and how many, is what the person holds: only at Debug.
+// l names the entity.
 func logDroppedGrants(ctx context.Context, l *slog.Logger, dropped map[string]string, devicesCount int) {
 	if len(dropped) == 0 {
 		return
 	}
 	l.InfoContext(
 		ctx, "device rules dropped grants",
-		slog.Any("dropped", dropped),
+		slog.Any("dropped_reasons", slices.Compact(slices.Sorted(maps.Values(dropped)))),
 		slog.Int("devices_count", devicesCount),
 	)
+	l.DebugContext(ctx, "grants the device rules dropped", slog.Any("dropped", dropped))
 }
 
 // entitledTo reports whether grants, keyed by value FQN, hold action on a

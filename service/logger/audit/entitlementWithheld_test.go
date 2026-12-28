@@ -9,12 +9,11 @@ import (
 )
 
 var withheldParams = EntitlementWithheldEventParams{
-	Constraint:   "publishing_status",
-	Subject:      "arkavo:abc",
-	Reason:       "suspended by moderation",
-	Since:        "2026-10-01T00:00:00Z",
-	ReportID:     "r1",
-	WithheldFQNs: []string{"https://patreon.arkavo.com/attr/arkavo-creator/value/publish"},
+	Constraint: "publishing_status",
+	Subject:    "arkavo:abc",
+	Reason:     "suspended by moderation",
+	Since:      "2026-10-01T00:00:00Z",
+	ReportID:   "r1",
 }
 
 func TestEntitlementWithheldEvent_Shape(t *testing.T) {
@@ -30,11 +29,10 @@ func TestEntitlementWithheldEvent_Shape(t *testing.T) {
 	assert.Equal(t, ActionResultFailure, event.Action.Result)
 	assert.Equal(t, "arkavo:abc", event.Actor.ID)
 	assert.Equal(t, auditEventMetadata{
-		"constraint":    "publishing_status",
-		"reason":        "suspended by moderation",
-		"since":         "2026-10-01T00:00:00Z",
-		"report_id":     "r1",
-		"withheld_fqns": withheldParams.WithheldFQNs,
+		"constraint": "publishing_status",
+		"reason":     "suspended by moderation",
+		"since":      "2026-10-01T00:00:00Z",
+		"report_id":  "r1",
 	}, event.EventMetaData)
 	assert.NotContains(t, event.EventMetaData, "cause")
 	assert.Equal(t, "entityresolution.composite", event.ClientInfo.Platform)
@@ -69,7 +67,6 @@ func TestEntitlementWithheld_EmittedOnClose(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(entry.Audit, &event))
 	assert.Equal(t, "r1", event.EventMetaData["report_id"])
-	assert.Equal(t, []any{withheldParams.WithheldFQNs[0]}, event.EventMetaData["withheld_fqns"])
 	assert.Equal(t, 1, countLines(buf.String()))
 }
 

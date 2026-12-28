@@ -194,7 +194,7 @@ func (p *JustInTimePDP) GetDecision(
 	case *authzV2.EntityIdentifier_RegisteredResourceValueFqn:
 		regResValueFQN := strings.ToLower(entityIdentifier.GetRegisteredResourceValueFqn())
 		// Registered resources do not have entity representations, so only one decision is made
-		decision, entitlements, err := p.pdp.GetDecisionRegisteredResource(ctx, regResValueFQN, action, resources)
+		decision, err := p.pdp.GetDecisionRegisteredResource(ctx, regResValueFQN, action, resources)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get decision for registered resource value FQN [%s]: %w", regResValueFQN, err)
 		}
@@ -217,7 +217,6 @@ func (p *JustInTimePDP) GetDecision(
 			auditedActor{id: regResValueFQN, entityID: regResValueFQN},
 			action,
 			entitledWithAnyObligationsSatisfied,
-			entitlements,
 			fulfillableObligationValueFQNs,
 			obligationDecision,
 			resources,
@@ -237,7 +236,7 @@ func (p *JustInTimePDP) GetDecision(
 	allPermitted := true
 
 	for _, entityRep := range resolved.subjects {
-		entityRepresentationDecision, entitlements, err := p.pdp.getDecision(ctx, entityRep, action, resources, p.deviceRules, resolved.devices)
+		entityRepresentationDecision, _, err := p.pdp.getDecision(ctx, entityRep, action, resources, p.deviceRules, resolved.devices)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get decision for entityRepresentation with original id [%s]: %w", entityRep.GetOriginalId(), err)
 		}
@@ -269,7 +268,6 @@ func (p *JustInTimePDP) GetDecision(
 			actorOf(entityRep),
 			action,
 			entityAllPermitted,
-			entitlements,
 			fulfillableObligationValueFQNs,
 			obligationDecision,
 			resources,
@@ -537,7 +535,7 @@ func (p *JustInTimePDP) resolveEntitiesFromRequestToken(
 // narrowEntityEntitlements removes from each entity's entitlements the value
 // FQNs the rules do not let it keep given the devices of its chain, none
 // included: a requirement drops what it guards when no device meets it. What
-// is dropped is logged at Info, per entity.
+// is dropped is logged per entity (see logDroppedGrants).
 func narrowEntityEntitlements(
 	ctx context.Context,
 	l *logger.Logger,
@@ -599,7 +597,6 @@ func (p *JustInTimePDP) auditDecision(
 	actor auditedActor,
 	action *policy.Action,
 	allPermitted bool,
-	entitlements map[string][]*policy.Action,
 	fulfillableObligationValueFQNs []string,
 	obligationDecision obligations.ObligationPolicyDecision,
 	resources []*authzV2.Resource,
@@ -621,9 +618,6 @@ func (p *JustInTimePDP) auditDecision(
 		// what was permitted is in a count, here or in the key service.
 		auditResourceDecisions = slices.DeleteFunc(slices.Clone(auditResourceDecisions), func(d ResourceDecision) bool { return d.Passed })
 	}
-	if allPermitted && reads.OmitsEntitlements(caller) {
-		entitlements = nil
-	}
 
 	p.logger.Audit.GetDecisionV2(ctx, audit.GetDecisionV2EventParams{
 		EntityID:                       actor.id,
@@ -634,7 +628,6 @@ func (p *JustInTimePDP) auditDecision(
 		Caller:                         caller,
 		ActionName:                     action.GetName(),
 		Decision:                       auditDecision,
-		Entitlements:                   entitlements,
 		FulfillableObligationValueFQNs: fulfillableObligationValueFQNs,
 		ObligationsSatisfied:           obligationDecision.AllObligationsSatisfied,
 		ResourceDecisions:              auditResourceDecisions,

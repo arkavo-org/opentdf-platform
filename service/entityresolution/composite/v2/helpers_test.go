@@ -7,7 +7,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,6 +59,22 @@ func testLogger(t *testing.T) *logger.Logger {
 func bufferLogger() (*logger.Logger, *bytes.Buffer) {
 	buf := &bytes.Buffer{}
 	return &logger.Logger{Logger: slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))}, buf
+}
+
+// infoLines are the lines a log at INFO has.
+func infoLines(t *testing.T, buf *bytes.Buffer) string {
+	t.Helper()
+	var out []string
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec struct {
+			Level string `json:"level"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(l), &rec))
+		if rec.Level != "DEBUG" {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func testConfig() Config {
