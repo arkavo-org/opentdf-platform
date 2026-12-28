@@ -38,7 +38,7 @@ type PDPAccessResult struct {
 // https://github.com/opentdf/spec/blob/main/concepts/access_control.md:
 // the PEP checks the requesting entity's identifier against dissem); the
 // ABAC decision is still required. With it off, dissem is logged as not
-// enforced, as upstream does.
+// enforced, as upstream does. A policy with no data attributes is denied.
 func (p *Provider) canAccess(ctx context.Context, token *entity.Token, policies []*Policy, fulfillableObligationFQNs []string, requester string) ([]PDPAccessResult, error) {
 	var res []PDPAccessResult
 	var resources []*authzV2.Resource
@@ -73,12 +73,12 @@ func (p *Provider) canAccess(ctx context.Context, token *entity.Token, policies 
 			})
 			idPolicyMap[id] = policy
 		} else {
-			res = append(res, PDPAccessResult{Access: true, Policy: policy})
+			// Nothing to decide on. checkReleasable has refused it already.
+			res = append(res, PDPAccessResult{Access: false, Policy: policy})
 		}
 	}
 
-	// If no data attributes were found in any policies, return early with the results
-	// instead of roundtripping to get a decision on no resources
+	// With no resources to ask about, every policy has been denied above.
 	if len(resources) == 0 {
 		p.Logger.DebugContext(ctx, "no resources to check")
 		return res, nil

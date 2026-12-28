@@ -90,7 +90,7 @@ func TestTDF3RewrapMLKEMSessionKey(t *testing.T) {
 
 	t.Run("refused while ML-KEM is not enabled", func(t *testing.T) {
 		p := dissemKAS(t, false) // an RSA KAS with Preview.MLKEMTDFEnabled off
-		_, results := rewrapWithClientKey(t, p, clientPEM, dissemRequest(t, noAttrPolicy(), "policy", "kao"))
+		_, results := rewrapWithClientKey(t, p, clientPEM, dissemRequest(t, attrPolicy(), "policy", "kao"))
 		res := results["policy"]["kao"]
 		require.Error(t, res.Error)
 		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(res.Error))
@@ -100,7 +100,7 @@ func TestTDF3RewrapMLKEMSessionKey(t *testing.T) {
 	t.Run("RSA KAO with an ML-KEM session key once enabled", func(t *testing.T) {
 		p := dissemKAS(t, false)
 		p.Preview.MLKEMTDFEnabled = true
-		_, results := rewrapWithClientKey(t, p, clientPEM, dissemRequest(t, noAttrPolicy(), "policy", "kao"))
+		_, results := rewrapWithClientKey(t, p, clientPEM, dissemRequest(t, attrPolicy(), "policy", "kao"))
 		res := results["policy"]["kao"]
 		require.NoError(t, res.Error)
 		var env struct {

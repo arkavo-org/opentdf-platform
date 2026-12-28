@@ -20,7 +20,6 @@ import (
 	"github.com/opentdf/platform/service/logger/audit"
 	ctxAuth "github.com/opentdf/platform/service/pkg/auth"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/trace/noop"
 	"golang.org/x/oauth2"
 )
 
@@ -45,8 +44,6 @@ func roundTripProvider(t *testing.T) (*Provider, string) {
 	publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public})
 
 	p, _, _ := releasingProviderWithKey(t, string(privatePEM), string(publicPEM))
-	p.SDK = &otdf.SDK{AuthorizationV2: &permittingAuthz{}}
-	p.Tracer = noop.NewTracerProvider().Tracer("")
 	return p, string(publicPEM)
 }
 
@@ -107,11 +104,17 @@ func roundTripKAS(t *testing.T, p *Provider) (*otdf.SDK, string) {
 // is kasPublic, with one data attribute.
 func encryptTo(t *testing.T, client *otdf.SDK, kasURL, kasPublic string, plaintext []byte) []byte {
 	t.Helper()
+	return encryptWith(t, client, kasURL, kasPublic, plaintext, roundTripAttr)
+}
+
+// encryptWith is encryptTo with the given data attributes.
+func encryptWith(t *testing.T, client *otdf.SDK, kasURL, kasPublic string, plaintext []byte, attributes ...string) []byte {
+	t.Helper()
 	var tdf bytes.Buffer
 	_, err := client.CreateTDF(&tdf, bytes.NewReader(plaintext),
 		otdf.WithAutoconfigure(false),
 		otdf.WithKasInformation(otdf.KASInfo{URL: kasURL, PublicKey: kasPublic, KID: kasTestKID, Algorithm: "rsa:2048"}),
-		otdf.WithDataAttributes(roundTripAttr),
+		otdf.WithDataAttributes(attributes...),
 	)
 	require.NoError(t, err)
 	return tdf.Bytes()
@@ -165,4 +168,15 @@ func TestSDKRoundTrip_TakenDownPolicyRefused(t *testing.T) {
 	_, err = decrypt(t, client, kasURL, tdf)
 	require.ErrorIs(t, err, otdf.ErrRewrapForbidden)
 	require.ErrorContains(t, err, errWordContentRemoved)
+}
+
+// An SDK-written TDF with no data attributes is refused with its own word.
+func TestSDKRoundTrip_NoDataAttributesRefused(t *testing.T) {
+	p, kasPublic := roundTripProvider(t)
+	client, kasURL := roundTripKAS(t, p)
+	tdf := encryptWith(t, client, kasURL, kasPublic, []byte("no attributes"))
+
+	_, err := decrypt(t, client, kasURL, tdf)
+	require.ErrorIs(t, err, otdf.ErrRewrapForbidden)
+	require.ErrorContains(t, err, errWordNoDataAttributes)
 }

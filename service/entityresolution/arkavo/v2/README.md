@@ -138,15 +138,9 @@ agent. A refused agent can tell a tampered policy binding (`bad request`)
 from a valid one (`forbidden`), exactly as any caller denied by ABAC can.
 
 **Requirement on TDF authors: every sealed Arkavo TDF must carry a data
-attribute.** The KAS releases a policy without data attributes without
-asking the authorization service at all, so none of the above applies to
-it: a TDF without a data attribute stays readable by a quarantined agent.
-It is also released to an agent token that carries no `cnf` (no proof of
-possession), if the issuer ever mints one: authnz-rs always mints a COSE
-`cnf` for agents, and authentication demands DPoP whenever `cnf` is
-present, but with `server.auth.enforceDPoP: false` nothing else requires
-it. Use at least one attribute value the agent must hold, such as
-`https://arkavo.ai/attr/tdf/value/decrypt`.
+attribute.** The KAS refuses the keys of a policy without data attributes
+(`no_data_attributes`), whoever asks. Use at least one attribute value the
+agent must hold, such as `https://arkavo.ai/attr/tdf/value/decrypt`.
 
 **Subject mappings.** Refusal works by withholding: a refused agent resolves
 with no properties, so no subject mapping that needs a property matches it.

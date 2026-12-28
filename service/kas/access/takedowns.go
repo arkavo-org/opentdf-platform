@@ -32,6 +32,7 @@ const (
 	errWordContentRemoved        = "content_removed"
 	errWordTakedownsUnavailable  = "takedowns_unavailable"
 	errWordLicensedPlaybackOnly  = "licensed_playback_only"
+	errWordNoDataAttributes      = "no_data_attributes"
 	takedownStaleMessage         = "takedown list stale"
 	takedownRefreshFailedMessage = "takedown list refresh failed"
 	takedownUnreadableMessage    = "takedowns with an unreadable scope or bindings cover the whole policy uuid"
@@ -339,12 +340,16 @@ func (p *Provider) StartTakedowns(ctx context.Context, cfg TakedownsConfig) (*Ta
 }
 
 // checkReleasable runs the release checks that need the verified policy: a
-// policy reserved for the licensed media key server, then the takedown list
+// policy reserved for the licensed media key server, one with no data
+// attributes, which leaves nothing to decide access on, then the takedown list
 // (when on). binding is the object's verified policy binding. It returns the
 // reason word for the audit record and the per-object error, or "" and nil.
 func (p *Provider) checkReleasable(policy *Policy, binding []byte) (string, error) {
 	if policy.reservedForLicensedKeyServer {
 		return errWordLicensedPlaybackOnly, err403(errWordLicensedPlaybackOnly)
+	}
+	if len(policy.Body.DataAttributes) == 0 {
+		return errWordNoDataAttributes, err403(errWordNoDataAttributes)
 	}
 	if p.takedowns != nil {
 		return p.takedowns.Check(policy.UUID.String(), binding)

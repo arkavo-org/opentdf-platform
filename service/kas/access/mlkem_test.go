@@ -19,9 +19,9 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
-	"github.com/google/uuid"
 	"github.com/opentdf/platform/lib/ocrypto"
 	kaspb "github.com/opentdf/platform/protocol/go/kas"
+	otdf "github.com/opentdf/platform/sdk"
 	"github.com/opentdf/platform/service/internal/security"
 	"github.com/opentdf/platform/service/logger"
 	"github.com/opentdf/platform/service/trust"
@@ -97,6 +97,7 @@ func newMLKEMProviderWith(t *testing.T, enabled bool, wrap func(trust.KeyManager
 		KeyDelegator: delegator,
 		KASConfig:    cfg,
 		Logger:       logger.CreateTestLogger(),
+		SDK:          &otdf.SDK{AuthorizationV2: &permittingAuthz{}},
 		Tracer:       noop.NewTracerProvider().Tracer(""),
 	}, dk
 }
@@ -118,7 +119,13 @@ func mlkemWrap(t *testing.T, ek *mlkem.EncapsulationKey1024, dek []byte) []byte 
 
 func mlkemRewrapRequest(t *testing.T, ek *mlkem.EncapsulationKey1024, kid string) *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
 	t.Helper()
-	policyJSON, err := json.Marshal(&Policy{UUID: uuid.New()})
+	return mlkemRewrapRequestWith(t, attrPolicy(), ek, kid)
+}
+
+// mlkemRewrapRequestWith is mlkemRewrapRequest for the given policy.
+func mlkemRewrapRequestWith(t *testing.T, pol *Policy, ek *mlkem.EncapsulationKey1024, kid string) *kaspb.UnsignedRewrapRequest_WithPolicyRequest {
+	t.Helper()
+	policyJSON, err := json.Marshal(pol)
 	require.NoError(t, err)
 	policyB64 := base64.StdEncoding.EncodeToString(policyJSON)
 
