@@ -2,11 +2,12 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -57,33 +58,66 @@ func TestDecodeKASConfig_RequireDataAttributes(t *testing.T) {
 		{"unset is off", "", "", false},
 		{"on", "    require_data_attributes: true\n", "", true},
 		{"off", "    require_data_attributes: false\n", "", false},
+		{"a key with no value is off", "    require_data_attributes:\n", "", false},
+		{"an empty environment value is ignored", "    require_data_attributes: true\n", "", true},
 		{"the environment overrides the YAML key", "    require_data_attributes: false\n", "true", true},
 		{"the environment alone has no effect", "", "true", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.env != "" {
-				t.Setenv(env, tc.env)
-			}
+			t.Setenv(env, tc.env)
 			cfg, err := kasConfigFrom(t, tc.yaml)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, cfg.RequireDataAttributes)
 		})
 	}
 	t.Run("anything but a boolean fails", func(t *testing.T) {
+		_, err := kasConfigFrom(t, "    require_data_attributes: deny\n")
+		require.Error(t, err)
 		t.Setenv(env, "deny")
-		_, err := kasConfigFrom(t, "    require_data_attributes: false\n")
+		_, err = kasConfigFrom(t, "    require_data_attributes: false\n")
 		require.Error(t, err)
 	})
 }
 
-// The log says when the setting is on, at startup and at a configuration change.
-func TestApplyConfig_LogsRequireDataAttributes(t *testing.T) {
-	for _, required := range []bool{false, true} {
-		log, buf := newBufferLogger()
-		p := &Provider{Logger: log}
-		p.ApplyConfig(KASConfig{RequireDataAttributes: required}, nil)
-		assert.Equal(t, required, strings.Contains(buf.String(), `"msg":"policies without data attributes are refused"`))
+// ApplyConfig takes the setting over at startup and at each configuration
+// change, and the log says when it is on and when it was turned off.
+func TestApplyConfig_RequireDataAttributes(t *testing.T) {
+	log, buf := newBufferLogger()
+	p := &Provider{Logger: log}
+	const on, off = "policies without data attributes are refused", "policies without data attributes are no longer refused"
+	for _, step := range []struct {
+		required   bool
+		level, msg string
+	}{
+		{false, "", ""},
+		{true, "INFO", on},
+		{true, "INFO", on},
+		{false, "WARN", off},
+		{false, "", ""},
+	} {
+		buf.Reset()
+		p.ApplyConfig(KASConfig{RequireDataAttributes: step.required}, nil)
+		assert.Equal(t, step.required, p.RequireDataAttributes)
+		if step.msg == "" {
+			assert.Empty(t, buf.String())
+			continue
+		}
+		rec := extractLastLogRecord(t, buf)
+		assert.Equal(t, step.msg, rec["msg"])
+		assert.Equal(t, step.level, rec["level"])
 	}
+}
+
+// The refusal settings show wherever the configuration is printed.
+func TestKASConfig_PrintsRefusalSettings(t *testing.T) {
+	cfg := KASConfig{EnforceDissem: true, RequireDataAttributes: true}
+	assert.Contains(t, cfg.String(), "EnforceDissem:true, RequireDataAttributes:true")
+	log, buf := newBufferLogger()
+	log.Info("config", slog.Any("config", cfg))
+	assert.Contains(t, buf.String(), `"enforce_dissem":true,"require_data_attributes":true`)
+	data, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"require_data_attributes":true`)
 }
 
 // By default such a policy is released without an access decision.
@@ -134,6 +168,16 @@ func TestNoDataAttributes_V2(t *testing.T) {
 	}
 }
 
+// A requester the dissem list leaves out gets the same answer as one it names.
+func TestNoDataAttributes_RequesterNotInDissem(t *testing.T) {
+	p := attributesRequiredKAS(t)
+	p.EnforceDissem = true
+	results := rewrapAudited(t, p, "user-2", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		requestWithBody(t, attributelessPolicies(uuid.New())["with dissem"], "p1", "kao-1"),
+	})
+	assertRefused(t, results, "p1", 1, connect.CodePermissionDenied, errWordNoDataAttributes)
+}
+
 func TestNoDataAttributes_V1(t *testing.T) {
 	p := attributesRequiredKAS(t)
 	_, err := rewrapV1(t, p, v1SRT(t, requestWithBody(t, attributelessPolicies(uuid.New())["empty"], "x", "kao-0")))
@@ -150,6 +194,17 @@ func TestNoDataAttributes_MixedBulk(t *testing.T) {
 	})
 	assertRefused(t, results, "p-none", 2, connect.CodePermissionDenied, errWordNoDataAttributes)
 	assertReleased(t, results, "p-ok", 1)
+}
+
+// Requests sharing a policy id keep their own error.
+func TestNoDataAttributes_DuplicatePolicyID(t *testing.T) {
+	p := attributesRequiredKAS(t)
+	body := attributelessPolicies(uuid.New())["empty"]
+	results := rewrapAudited(t, p, "user-1", []*kaspb.UnsignedRewrapRequest_WithPolicyRequest{
+		requestWithBody(t, body, sharedPolicyID, "kao-1"),
+		requestWithBody(t, body, sharedPolicyID, "kao-2"),
+	})
+	assertBadRequest(t, results, sharedPolicyID, 2)
 }
 
 // It comes before the takedown list, loaded or not; a policy reserved for the
@@ -211,6 +266,29 @@ func TestNoDataAttributes_EveryKeyType(t *testing.T) {
 		_, results := rewrapWithClientKey(t, p, rsaPublic, ecRewrapRequest(t, attrPolicy(), public))
 		assertReleased(t, results, "policy", 1)
 	})
+}
+
+// Nor does the type of the client's session key change it.
+func TestNoDataAttributes_EveryClientKeyType(t *testing.T) {
+	pair, err := ocrypto.NewECKeyPair(ocrypto.ECCModeSecp256r1)
+	require.NoError(t, err)
+	ecClient, err := pair.PublicKeyInPemFormat()
+	require.NoError(t, err)
+	p, dk := newMLKEMProvider(t, true)
+	p.SDK = &otdf.SDK{AuthorizationV2: &permittingAuthz{}}
+	p.ECTDFEnabled, p.RequireDataAttributes = true, true
+	for name, clientKey := range map[string]string{
+		"rsa":   rsaPublic,
+		"ec":    ecClient,
+		"mlkem": mlkemClientKeyPEM(t, testOIDMLKEM1024, dk.EncapsulationKey().Bytes()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, results := rewrapWithClientKey(t, p, clientKey, mlkemRewrapRequestWith(t, noAttrPolicy(), dk.EncapsulationKey(), "mlkem1"))
+			assertRefused(t, results, "policy", 1, connect.CodePermissionDenied, errWordNoDataAttributes)
+			_, results = rewrapWithClientKey(t, p, clientKey, mlkemRewrapRequestWith(t, attrPolicy(), dk.EncapsulationKey(), "mlkem1"))
+			assertReleased(t, results, "policy", 1)
+		})
+	}
 }
 
 // newECProvider is a KAS with one in-process P-256 key, "ec1", whose public

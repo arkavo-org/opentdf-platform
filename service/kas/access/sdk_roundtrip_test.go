@@ -187,4 +187,10 @@ func TestSDKRoundTrip_NoDataAttributes(t *testing.T) {
 	_, err = decrypt(t, client, kasURL, tdf)
 	require.ErrorIs(t, err, otdf.ErrRewrapForbidden)
 	require.ErrorContains(t, err, errWordNoDataAttributes)
+
+	// One attribute is enough to be decided on, and released.
+	one := encryptWith(t, client, kasURL, kasPublic, []byte("one attribute"), roundTripAttr)
+	plain, err = decrypt(t, client, kasURL, one)
+	require.NoError(t, err)
+	require.Equal(t, "one attribute", string(plain))
 }

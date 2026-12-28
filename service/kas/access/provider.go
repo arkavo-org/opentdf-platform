@@ -145,12 +145,16 @@ func (p *Provider) IsReady(ctx context.Context) error {
 // ApplyConfig stores the latest KAS configuration, tracks the associated security
 // overrides, and emits a warning when the configured clock skew exceeds the default.
 func (p *Provider) ApplyConfig(cfg KASConfig, securityCfg *config.SecurityConfig) {
+	wasRequired := p.RequireDataAttributes
 	p.KASConfig = cfg
 	p.securityConfig = securityCfg
 
 	if p.Logger != nil {
-		if cfg.RequireDataAttributes {
+		switch {
+		case cfg.RequireDataAttributes:
 			p.Logger.Info("policies without data attributes are refused")
+		case wasRequired:
+			p.Logger.Warn("policies without data attributes are no longer refused")
 		}
 		if skew := p.acceptableSkew(); skew > config.DefaultUnsafeClockSkew {
 			p.Logger.Warn("configured SRT acceptable skew exceeds default",
@@ -228,7 +232,7 @@ func (kasCfg KASConfig) String() string {
 	}
 
 	return fmt.Sprintf(
-		"KASConfig{Keyring:%v, ECCertID:%q, RSACertID:%q, RootKey:%s, KeyCacheExpiration:%s, ECTDFEnabled:%t, Preview:%+v, RegisteredKASURI:%q}",
+		"KASConfig{Keyring:%v, ECCertID:%q, RSACertID:%q, RootKey:%s, KeyCacheExpiration:%s, ECTDFEnabled:%t, Preview:%+v, RegisteredKASURI:%q, EnforceDissem:%t, RequireDataAttributes:%t}",
 		kasCfg.Keyring,
 		kasCfg.ECCertID,
 		kasCfg.RSACertID,
@@ -237,6 +241,8 @@ func (kasCfg KASConfig) String() string {
 		kasCfg.ECTDFEnabled,
 		kasCfg.Preview,
 		kasCfg.RegisteredKASURI,
+		kasCfg.EnforceDissem,
+		kasCfg.RequireDataAttributes,
 	)
 }
 
@@ -255,6 +261,8 @@ func (kasCfg KASConfig) LogValue() slog.Value {
 		slog.Bool("ec_tdf_enabled", kasCfg.ECTDFEnabled),
 		slog.Any("preview", kasCfg.Preview),
 		slog.String("registered_kas_uri", kasCfg.RegisteredKASURI),
+		slog.Bool("enforce_dissem", kasCfg.EnforceDissem),
+		slog.Bool("require_data_attributes", kasCfg.RequireDataAttributes),
 		slog.Any("takedowns", kasCfg.Takedowns),
 	)
 }
