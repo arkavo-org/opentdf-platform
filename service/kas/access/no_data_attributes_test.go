@@ -50,21 +50,25 @@ func attributesRequiredKAS(t *testing.T) *Provider {
 }
 
 func TestDecodeKASConfig_RequireDataAttributes(t *testing.T) {
-	const env = "TEST_SERVICES_KAS_REQUIRE_DATA_ATTRIBUTES"
+	const env, unset = "TEST_SERVICES_KAS_REQUIRE_DATA_ATTRIBUTES", "unset"
 	for _, tc := range []struct {
 		name, yaml, env string
 		want            bool
 	}{
-		{"unset is off", "", "", false},
-		{"on", "    require_data_attributes: true\n", "", true},
-		{"off", "    require_data_attributes: false\n", "", false},
-		{"a key with no value is off", "    require_data_attributes:\n", "", false},
+		{"unset is off", "", unset, false},
+		{"on", "    require_data_attributes: true\n", unset, true},
+		{"off", "    require_data_attributes: false\n", unset, false},
+		{"a misspelled name is off", "    require_data_attribute: true\n", unset, false},
+		{"a key with no value is off", "    require_data_attributes:\n", unset, false},
+		{"the environment decides for a key with no value", "    require_data_attributes:\n", "true", true},
 		{"an empty environment value is ignored", "    require_data_attributes: true\n", "", true},
 		{"the environment overrides the YAML key", "    require_data_attributes: false\n", "true", true},
 		{"the environment alone has no effect", "", "true", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(env, tc.env)
+			if tc.env != unset {
+				t.Setenv(env, tc.env)
+			}
 			cfg, err := kasConfigFrom(t, tc.yaml)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, cfg.RequireDataAttributes)
@@ -110,14 +114,16 @@ func TestApplyConfig_RequireDataAttributes(t *testing.T) {
 
 // The refusal settings show wherever the configuration is printed.
 func TestKASConfig_PrintsRefusalSettings(t *testing.T) {
-	cfg := KASConfig{EnforceDissem: true, RequireDataAttributes: true}
-	assert.Contains(t, cfg.String(), "EnforceDissem:true, RequireDataAttributes:true")
-	log, buf := newBufferLogger()
-	log.Info("config", slog.Any("config", cfg))
-	assert.Contains(t, buf.String(), `"enforce_dissem":true,"require_data_attributes":true`)
-	data, err := json.Marshal(cfg)
-	require.NoError(t, err)
-	assert.Contains(t, string(data), `"require_data_attributes":true`)
+	for _, required := range []bool{false, true} {
+		cfg := KASConfig{EnforceDissem: !required, RequireDataAttributes: required}
+		assert.Contains(t, cfg.String(), fmt.Sprintf("EnforceDissem:%t, RequireDataAttributes:%t", !required, required))
+		log, buf := newBufferLogger()
+		log.Info("config", slog.Any("config", cfg))
+		assert.Contains(t, buf.String(), fmt.Sprintf(`"enforce_dissem":%t,"require_data_attributes":%t`, !required, required))
+		data, err := json.Marshal(cfg)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), fmt.Sprintf(`"require_data_attributes":%t`, required))
+	}
 }
 
 // By default such a policy is released without an access decision.
@@ -259,6 +265,11 @@ func TestNoDataAttributes_EveryKeyType(t *testing.T) {
 	t.Run("ec-wrapped", func(t *testing.T) {
 		p, public := newECProvider(t)
 		check(t, p, ecRewrapRequest(t, noAttrPolicy(), public))
+	})
+	t.Run("ec-wrapped is released with the setting off", func(t *testing.T) {
+		p, public := newECProvider(t)
+		_, results := rewrapWithClientKey(t, p, rsaPublic, ecRewrapRequest(t, noAttrPolicy(), public))
+		assertReleased(t, results, "policy", 1)
 	})
 	t.Run("ec-wrapped with a data attribute is released", func(t *testing.T) {
 		p, public := newECProvider(t)

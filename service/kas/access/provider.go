@@ -142,8 +142,9 @@ func (p *Provider) IsReady(ctx context.Context) error {
 	return nil
 }
 
-// ApplyConfig stores the latest KAS configuration, tracks the associated security
-// overrides, and emits a warning when the configured clock skew exceeds the default.
+// ApplyConfig stores the latest KAS configuration and tracks the associated security
+// overrides. It logs when require_data_attributes is on, and warns when a change
+// turned it off and when the configured clock skew exceeds the default.
 func (p *Provider) ApplyConfig(cfg KASConfig, securityCfg *config.SecurityConfig) {
 	wasRequired := p.RequireDataAttributes
 	p.KASConfig = cfg
