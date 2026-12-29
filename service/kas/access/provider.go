@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/go-viper/mapstructure/v2"
@@ -32,7 +33,14 @@ type Provider struct {
 	Logger         *logger.Logger
 	Config         *config.ServiceConfig
 	KASConfig
+	// securityConfig is a copy of securitySource as of the last ApplyConfig:
+	// a configuration reload rewrites the source in place.
 	securityConfig *config.SecurityConfig
+	securitySource *config.SecurityConfig
+	// configMu guards KASConfig, securityConfig and securitySource. It is
+	// held only to copy or replace them, never while a request runs; see
+	// forRequest.
+	configMu sync.RWMutex
 	trace.Tracer
 
 	// RewrapChecks run on every rewrap request before any key is unwrapped,
@@ -46,6 +54,11 @@ type Provider struct {
 }
 
 type KASConfig struct {
+	// AllowedAlgorithms are the key algorithms this KAS works with, by the
+	// names a public key request uses. Unset (the default) sets no limit, as
+	// upstream. See docs/Configuring.md for where it applies.
+	AllowedAlgorithms []string `mapstructure:"allowed_algorithms" json:"allowed_algorithms"`
+
 	// Which keys are currently the default.
 	Keyring []CurrentKeyFor `mapstructure:"keyring" json:"keyring"`
 	// Deprecated
@@ -111,6 +124,9 @@ func DecodeKASConfig(in config.ServiceConfig) (KASConfig, error) {
 	if cfg.MaxMLKEMKAOsPerRequest < 0 {
 		return cfg, fmt.Errorf("%w: max_mlkem_kaos_per_request must not be negative, got %d", ErrConfig, cfg.MaxMLKEMKAOsPerRequest)
 	}
+	if err := cfg.validateAlgorithms(); err != nil {
+		return cfg, err
+	}
 	if err := cfg.Takedowns.Validate(); err != nil {
 		return cfg, err
 	}
@@ -143,32 +159,75 @@ func (p *Provider) IsReady(ctx context.Context) error {
 }
 
 // ApplyConfig stores the latest KAS configuration and tracks the associated security
-// overrides. It logs when require_data_attributes is on, and warns when a change
-// turned it off and when the configured clock skew exceeds the default.
+// overrides. It logs when allowed_algorithms is set and when
+// require_data_attributes is on, and warns when a change turned either off and
+// when the configured clock skew exceeds the default.
 func (p *Provider) ApplyConfig(cfg KASConfig, securityCfg *config.SecurityConfig) {
-	wasRequired := p.RequireDataAttributes
-	p.KASConfig = cfg
-	p.securityConfig = securityCfg
+	var security *config.SecurityConfig
+	if securityCfg != nil {
+		c := *securityCfg
+		security = &c
+	}
 
-	if p.Logger != nil {
-		switch {
-		case cfg.RequireDataAttributes:
-			p.Logger.Info("policies without data attributes are refused")
-		case wasRequired:
-			p.Logger.Warn("policies without data attributes are no longer refused")
-		}
-		if skew := p.acceptableSkew(); skew > config.DefaultUnsafeClockSkew {
-			p.Logger.Warn("configured SRT acceptable skew exceeds default",
-				slog.Duration("configured_skew", skew),
-				slog.Duration("default_skew", config.DefaultUnsafeClockSkew),
-			)
-		}
+	p.configMu.Lock()
+	wasRequired, wasLimited := p.RequireDataAttributes, p.AllowedAlgorithms != nil
+	p.KASConfig = cfg
+	p.securityConfig = security
+	p.securitySource = securityCfg
+	p.configMu.Unlock()
+
+	if p.Logger == nil {
+		return
+	}
+	switch {
+	case cfg.AllowedAlgorithms != nil:
+		p.Logger.Info("key algorithms are limited", slog.Any("allowed_algorithms", cfg.AllowedAlgorithms))
+	case wasLimited:
+		p.Logger.Warn("key algorithms are no longer limited")
+	}
+	switch {
+	case cfg.RequireDataAttributes:
+		p.Logger.Info("policies without data attributes are refused")
+	case wasRequired:
+		p.Logger.Warn("policies without data attributes are no longer refused")
+	}
+	if skew := security.ClockSkew(); skew > config.DefaultUnsafeClockSkew {
+		p.Logger.Warn("configured SRT acceptable skew exceeds default",
+			slog.Duration("configured_skew", skew),
+			slog.Duration("default_skew", config.DefaultUnsafeClockSkew),
+		)
 	}
 }
 
-// SecurityConfig exposes the most recent security configuration captured via ApplyConfig.
+// SecurityConfig exposes the security configuration last given to ApplyConfig:
+// the caller's own, which a configuration reload changes, not the copy in use.
 func (p *Provider) SecurityConfig() *config.SecurityConfig {
-	return p.securityConfig
+	p.configMu.RLock()
+	defer p.configMu.RUnlock()
+	return p.securitySource
+}
+
+// forRequest returns a copy of p for one request, so that the request sees one
+// configuration throughout and a change never waits for it. Each RPC takes one
+// before it reads any configuration.
+func (p *Provider) forRequest() *Provider {
+	p.configMu.RLock()
+	defer p.configMu.RUnlock()
+	return &Provider{
+		AccessServiceServer: p.AccessServiceServer,
+		SDK:                 p.SDK,
+		AttributeSvc:        p.AttributeSvc,
+		KeyDelegator:        p.KeyDelegator,
+		CryptoProvider:      p.CryptoProvider,
+		Logger:              p.Logger,
+		Config:              p.Config,
+		KASConfig:           p.KASConfig,
+		securityConfig:      p.securityConfig,
+		securitySource:      p.securitySource,
+		Tracer:              p.Tracer,
+		RewrapChecks:        p.RewrapChecks,
+		takedowns:           p.takedowns,
+	}
 }
 
 // acceptableSkew returns the tolerated clock skew for SRT validation, falling back to the
@@ -233,7 +292,7 @@ func (kasCfg KASConfig) String() string {
 	}
 
 	return fmt.Sprintf(
-		"KASConfig{Keyring:%v, ECCertID:%q, RSACertID:%q, RootKey:%s, KeyCacheExpiration:%s, ECTDFEnabled:%t, Preview:%+v, RegisteredKASURI:%q, EnforceDissem:%t, RequireDataAttributes:%t}",
+		"KASConfig{Keyring:%v, ECCertID:%q, RSACertID:%q, RootKey:%s, KeyCacheExpiration:%s, ECTDFEnabled:%t, Preview:%+v, RegisteredKASURI:%q, EnforceDissem:%t, RequireDataAttributes:%t, AllowedAlgorithms:%v}",
 		kasCfg.Keyring,
 		kasCfg.ECCertID,
 		kasCfg.RSACertID,
@@ -244,6 +303,7 @@ func (kasCfg KASConfig) String() string {
 		kasCfg.RegisteredKASURI,
 		kasCfg.EnforceDissem,
 		kasCfg.RequireDataAttributes,
+		kasCfg.AllowedAlgorithms,
 	)
 }
 
@@ -264,6 +324,7 @@ func (kasCfg KASConfig) LogValue() slog.Value {
 		slog.String("registered_kas_uri", kasCfg.RegisteredKASURI),
 		slog.Bool("enforce_dissem", kasCfg.EnforceDissem),
 		slog.Bool("require_data_attributes", kasCfg.RequireDataAttributes),
+		slog.Any("allowed_algorithms", kasCfg.AllowedAlgorithms),
 		slog.Any("takedowns", kasCfg.Takedowns),
 	)
 }

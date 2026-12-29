@@ -705,3 +705,38 @@ logger:
 		})
 	}
 }
+
+// Two loaders that watch report changes from goroutines of their own. The hooks
+// of one change run before the next one is loaded. Meaningful with -race.
+func TestConfig_Watch_OneChangeAtATime(t *testing.T) {
+	var wg sync.WaitGroup
+	watching := func(name string) *MockLoader {
+		return &MockLoader{
+			getNameFn:       func() string { return name },
+			getConfigKeysFn: func() ([]string, error) { return []string{"security.unsafe.clock_skew"}, nil },
+			getFn:           func(string) (any, error) { return "30s", nil },
+			watchFn: func(ctx context.Context, _ *Config, onChange func(context.Context) error, _ []NamespaceInfo) error {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for range 50 {
+						assert.NoError(t, onChange(ctx))
+					}
+				}()
+				return nil
+			},
+		}
+	}
+	defaults, err := NewDefaultSettingsLoader()
+	require.NoError(t, err)
+	cfg, err := Load(t.Context(), watching("one"), watching("two"), defaults)
+	require.NoError(t, err)
+	var seen []SecurityConfig
+	cfg.AddOnConfigChangeHook(func(ServicesMap) error {
+		seen = append(seen, cfg.Security)
+		return nil
+	})
+	require.NoError(t, cfg.Watch(t.Context()))
+	wg.Wait()
+	assert.Len(t, seen, 100)
+}

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 
 	"github.com/lestrrat-go/jwx/v2/jwk"
 	"github.com/opentdf/platform/lib/ocrypto"
@@ -92,6 +93,18 @@ func NewStandardCrypto(cfg StandardConfig) (*StandardCrypto, error) {
 	default:
 		return loadDeprecatedKeys(cfg.RSAKeys, cfg.ECKeys)
 	}
+}
+
+// Algorithms returns the algorithms a key is loaded for, sorted.
+func (s StandardCrypto) Algorithms() []string {
+	var algs []string
+	for alg, keys := range s.keysByAlg {
+		if len(keys) > 0 {
+			algs = append(algs, alg)
+		}
+	}
+	slices.Sort(algs)
+	return algs
 }
 
 // ListKIDsByAlgorithm returns a list of key identifiers for the specified algorithm
